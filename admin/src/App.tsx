@@ -1,4 +1,9 @@
 import { FormEvent, useState } from 'react';
+import { OperationsPage } from './operations/OperationsPage';
+import { clearTraffic } from './operations/traffic';
+import { clearTransfer } from './operations/transfer';
+import { clearReport } from './operations/report';
+import './operations/operations.css';
 import { api, consumeSessionExpired, getToken, setToken } from './api';
 import { navigate, useHashRoute, type Route } from './router';
 import { ContentsPage } from './pages/ContentsPage';
@@ -10,6 +15,7 @@ import { IngestSourcesPage } from './pages/IngestSourcesPage';
 const NAV: { route: Route; label: string; icon: string }[] = [
   { route: 'dashboard', label: '대시보드', icon: '◆' },
   { route: 'contents', label: '소식 관리', icon: '▤' },
+  { route: 'operations', label: '처리 기록', icon: '◫' },
   { route: 'games', label: '게임 관리', icon: '▣' },
   { route: 'ingest', label: '자동 수집', icon: '↻' },
   { route: 'inquiries', label: '문의 관리', icon: '✉' },
@@ -39,6 +45,9 @@ export function App() {
   };
 
   const logout = () => {
+    clearReport();
+    clearTransfer();
+    clearTraffic();
     setToken(null);
     setTokenState(null);
   };
@@ -90,6 +99,7 @@ export function App() {
       <main className="content">
         {route === 'dashboard' ? <DashboardPage /> : null}
         {route === 'contents' ? <ContentsPage /> : null}
+        {route === 'operations' ? <OperationsPage /> : null}
         {route === 'games' ? <GamesPage /> : null}
         {route === 'ingest' ? <IngestSourcesPage /> : null}
         {route === 'inquiries' ? <InquiriesPage /> : null}

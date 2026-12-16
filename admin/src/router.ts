@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 
-export type Route = 'dashboard' | 'contents' | 'games' | 'ingest' | 'inquiries';
+export type Route = 'dashboard' | 'contents' | 'games' | 'ingest' | 'inquiries' | 'operations';
 
 const DEFAULT_ROUTE: Route = 'dashboard';
 
 function parse(hash: string): Route {
   const name = hash.replace(/^#\/?/, '');
   if (
+    name === 'operations' ||
     name === 'contents' ||
     name === 'games' ||
     name === 'ingest' ||

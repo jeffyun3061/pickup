@@ -1,4 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { useVisibleRefresh } from '../operations/useVisibleRefresh';
+import { takeSource } from '../operations/transfer';
+import { safeError } from '../operations/safeError';
 import {
   api,
   parseUtc,
@@ -87,7 +90,7 @@ export function IngestSourcesPage() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  const refresh = useCallback(async () => {
+  const load = useCallback(async () => {
     try {
       const [g, s, r] = await Promise.all([
         api.games(),
@@ -103,11 +106,21 @@ export function IngestSourcesPage() {
     }
   }, []);
 
+  const refresh = useVisibleRefresh(load, 30_000);
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 10_000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+    if (!sources.length) return;
+    const selected = takeSource();
+    if (!selected) return;
+    const target = sources.find(source => source.id === selected);
+    if (!target) { setError('현재 목록에 해당 수집 소스가 없습니다.'); return; }
+    setEditing(target);
+    setSourceType(target.source_type);
+    requestAnimationFrame(() => {
+      const form = document.querySelector<HTMLFormElement>('.page .editor');
+      form?.scrollIntoView({ block: 'start' });
+      form?.querySelector<HTMLInputElement>('input[name="name"]')?.focus({ preventScroll: true });
+    });
+  }, [sources]);
 
   const flash = (message: string) => {
     setNotice(message);
@@ -387,7 +400,7 @@ export function IngestSourcesPage() {
                       ) : (
                         `${run.items_created}/${run.items_seen}건`
                       )}
-                      {run.error ? <div className="error run-error">{run.error}</div> : null}
+                    {run.error ? <div className="error run-error">{safeError(run.error)}</div> : null}
                     </td>
                     <td className="muted">{date(run.started_at ?? run.queued_at)}</td>
                   </tr>

@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
+import { needsAttention, officialLink, openReview, openSource } from '../operations/transfer';
+import { useVisibleRefresh } from '../operations/useVisibleRefresh';
+import { MonitorStrip } from '../operations/MonitorStrip';
 import {
   api,
   parseUtc,
@@ -10,7 +13,7 @@ import {
 } from '../api';
 import { navigate } from '../router';
 
-type Stats = {
+type Stats = Partial<{
   games: number;
   draft: number;
   reviewed: number;
@@ -20,7 +23,7 @@ type Stats = {
   autoPublishSources: number;
   failedRuns: number;
   summaryFailed: number;
-};
+}>;
 
 const KIND_LABEL: Record<string, string> = {
   update: '업데이트',
@@ -58,47 +61,34 @@ export function DashboardPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [intervalDraft, setIntervalDraft] = useState<Record<string, string>>({});
 
-  const refresh = useCallback(async () => {
-    try {
-      const [games, contentList, inquiries, sourceList, runs, push, users, logs] =
-        await Promise.all([
-          api.games(),
-          api.contents(),
-          api.inquiries(),
-          api.ingestSources(),
-          api.ingestRuns(20),
-          api.pushStats(),
-          api.userStats(),
-          api.auditLogs(20),
-        ]);
-      setStats({
-        games: games.length,
-        draft: contentList.filter((c) => c.status === 'draft').length,
-        reviewed: contentList.filter((c) => c.status === 'reviewed').length,
-        published: contentList.filter((c) => c.status === 'published').length,
-        openInquiries: inquiries.filter((i) => i.status === 'open').length,
-        activeSources: sourceList.filter((source) => source.enabled).length,
-        autoPublishSources: sourceList.filter((source) => source.auto_publish).length,
-        failedRuns: runs.filter((run) => run.status === 'failed').length,
-        summaryFailed: contentList.filter((c) => c.summary_status === 'failed').length,
-      });
-      setContents(contentList);
-      setSources(sourceList);
-      setPushStats(push);
-      setUserStats(users);
-      setAuditLogs(logs);
-      setUpdatedAt(new Date());
-      setError('');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '요약 로드 실패');
-    }
+  const load = useCallback(async () => {
+    const [games, news, inquiries, feed, runs, push, users, logs] = await Promise.allSettled([
+      api.games(), api.contents(), api.inquiries(), api.ingestSources(), api.ingestRuns(20),
+      api.pushStats(), api.userStats(), api.auditLogs(20),
+    ]);
+    const failed = [games, news, inquiries, feed, runs, push, users, logs].filter(x => x.status === 'rejected');
+    const posts = news.status === 'fulfilled' ? news.value : undefined;
+    const origins = feed.status === 'fulfilled' ? feed.value : undefined;
+    setStats({
+      games: games.status === 'fulfilled' ? games.value.length : undefined,
+      openInquiries: inquiries.status === 'fulfilled' ? inquiries.value.filter(i => i.status === 'open').length : undefined,
+      draft: posts?.filter(c => c.status === 'draft').length,
+      reviewed: posts?.filter(c => c.status === 'reviewed').length,
+      published: posts?.filter(c => c.status === 'published').length,
+      activeSources: origins?.filter(s => s.enabled).length,
+      autoPublishSources: origins?.filter(s => s.auto_publish).length,
+      failedRuns: runs.status === 'fulfilled' ? runs.value.filter(run => run.status === 'failed').length : undefined,
+      summaryFailed: posts?.filter(c => c.summary_status === 'failed').length,
+    });
+    setContents(posts ?? []);
+    setSources(origins ?? []);
+    setPushStats(push.status === 'fulfilled' ? push.value : null);
+    setUserStats(users.status === 'fulfilled' ? users.value : null);
+    setAuditLogs(logs.status === 'fulfilled' ? logs.value : []);
+    setUpdatedAt(new Date());
+    setError(failed.length ? '일부 자료를 불러오지 못했습니다. 처리 기록의 관리자 통신을 확인하세요.' : '');
   }, []);
-
-  useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 20_000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+  const refresh = useVisibleRefresh(load, 60_000);
 
   const flash = (msg: string) => {
     setNotice(msg);
@@ -113,7 +103,7 @@ export function DashboardPage() {
     [contents],
   );
 
-  const dispatchNow = () =>
+  const dispatchNow = () => window.confirm('예약 시각 전인 알림도 포함해 최대 200건을 지금 보냅니다. 계속할까요?') &&
     act('push-dispatch', async () => {
       const result = await api.dispatchPush(200, true);
       flash(`푸시 발송 완료 — 성공 ${result.sent}건 · 실패 ${result.failed}건`);
@@ -141,7 +131,7 @@ export function DashboardPage() {
     setBusyId(id);
     try {
       await fn();
-      flash(done);
+      if (done) flash(done);
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : '작업 실패');
@@ -150,17 +140,19 @@ export function DashboardPage() {
     }
   };
 
-  const approve = (item: Content) =>
-    act(
-      item.id,
+  const approve = (item: Content) => {
+    if (needsAttention(item)) { openEditor(item); return; }
+    if (item.status === 'reviewed' && !window.confirm('“' + item.title + '”을 앱에 공개하고 대상 구독자에게 알림을 예약할까요?')) return;
+    return act(item.id,
       () => api.patchContent(item.id, { status: item.status === 'draft' ? 'reviewed' : 'published' }),
-      item.status === 'draft' ? '검수 완료로 넘겼습니다.' : '발행했습니다. 앱과 푸시에 반영됩니다.',
+      item.status === 'draft' ? '검수를 완료했습니다.' : '발행했습니다. 알림 전송 여부는 발송 현황에서 확인하세요.',
     );
+  };
 
-  const unpublish = (item: Content) =>
+  const unpublish = (item: Content) => window.confirm('앱에서 “'+item.title+'” 발행을 회수할까요?') &&
     act(item.id, () => api.patchContent(item.id, { status: 'reviewed' }), '발행을 회수했습니다.');
 
-  const resummarize = (item: Content) =>
+  const resummarize = (item: Content) => window.confirm('AI 요약을 다시 요청할까요? 사용 중인 모델에 따라 비용이 발생할 수 있습니다.') &&
     act(item.id, () => api.resummarizeContent(item.id), 'AI 요약을 다시 실행했습니다.');
 
   const openEditor = (item: Content) => {
@@ -201,7 +193,7 @@ export function DashboardPage() {
         </div>
         <div className="head-tools">
           {updatedAt ? (
-            <span className="muted">{updatedAt.toLocaleTimeString('ko-KR')} 기준 · 20초마다 자동 갱신</span>
+            <span className="muted">{updatedAt.toLocaleTimeString('ko-KR')} 기준 · 화면을 보는 동안 1분마다 갱신</span>
           ) : null}
           <button className="btn ghost sm" type="button" onClick={() => void refresh()}>
             새로고침
@@ -211,6 +203,7 @@ export function DashboardPage() {
 
       {error ? <p className="error">{error}</p> : null}
       {notice ? <p className="notice">{notice}</p> : null}
+      <MonitorStrip contents={contents} active={stats?.activeSources} />
 
       {warnSources.length > 0 || brokenLinks.length > 0 || promoteSources.length > 0 ? (
         <div className="card health-warning">
@@ -224,7 +217,7 @@ export function DashboardPage() {
               {source.health === 'failing'
                 ? `${source.consecutive_failures}회 연속 실패`
                 : `페이지는 바뀌는데 ${source.consecutive_empty_runs}회 연속 0건 (셀렉터 깨짐 의심)`}
-              <button className="btn ghost sm" type="button" onClick={() => navigate('ingest')} style={{ marginLeft: 8 }}>
+              <button className="btn ghost sm" type="button" onClick={() => openSource(source.id)} style={{ marginLeft: 8 }}>
                 확인
               </button>
             </div>
@@ -248,9 +241,9 @@ export function DashboardPage() {
                 disabled={busyId === source.id}
                 style={{ marginLeft: 8 }}
                 onClick={() =>
-                  void act(
-                    source.id,
-                    () => api.patchIngestSource(source.id, { auto_publish: true }),
+                    window.confirm(source.name+'의 소식을 검수 없이 자동 발행하도록 설정할까요?') && void act(
+                      source.id,
+                      () => api.patchIngestSource(source.id, { auto_publish: true }),
                     `${source.name}을(를) 자동 발행으로 승격했습니다.`,
                   )
                 }
@@ -263,11 +256,11 @@ export function DashboardPage() {
       ) : null}
 
       <div className="stat-grid">
-        <button className="stat" type="button" onClick={() => navigate('contents')}>
+        <button className="stat" type="button" onClick={() => openReview('draft')}>
           <span className="stat-value warn">{stats?.draft ?? '—'}</span>
           <span className="stat-label">검수 대기 초안</span>
         </button>
-        <button className="stat" type="button" onClick={() => navigate('contents')}>
+        <button className="stat" type="button" onClick={() => openReview('reviewed')}>
           <span className="stat-value accent">{stats?.reviewed ?? '—'}</span>
           <span className="stat-label">발행 대기</span>
         </button>
@@ -275,15 +268,15 @@ export function DashboardPage() {
           <span className="stat-value warn">{stats?.openInquiries ?? '—'}</span>
           <span className="stat-label">미처리 문의</span>
         </button>
-        <button className="stat" type="button" onClick={() => navigate('ingest')}>
+        <button className="stat" type="button" onClick={() => navigate('operations')}>
           <span className="stat-value warn">{stats?.failedRuns ?? '—'}</span>
           <span className="stat-label">최근 수집 실패</span>
         </button>
-        <button className="stat" type="button" onClick={() => navigate('contents')}>
-          <span className="stat-value warn">{stats?.summaryFailed ?? '—'}</span>
-          <span className="stat-label">AI 요약 실패</span>
+        <button className="stat" type="button" onClick={() => openReview('attention')}>
+          <span className="stat-value warn">{stats?.draft == null ? '—' : contents.filter(needsAttention).length}</span>
+          <span className="stat-label">수정 필요</span>
         </button>
-        <button className="stat" type="button" onClick={() => navigate('contents')}>
+        <button className="stat" type="button" onClick={() => openReview('published')}>
           <span className="stat-value">{stats?.published ?? '—'}</span>
           <span className="stat-label">발행 중 소식</span>
         </button>
@@ -327,14 +320,14 @@ export function DashboardPage() {
           <p className="muted">
             {pushStats?.last_sent_at
               ? `마지막 발송 ${timeAgo(pushStats.last_sent_at)}`
-              : '아직 발송 이력이 없습니다.'}
-            {' · '}발행 시 자동 enqueue, 심야(23~08시)분은 예약됩니다. 이 버튼은 수동 즉시 발송입니다.
+              : pushStats ? '아직 발송 이력이 없습니다.' : '발송 기록을 불러오지 못했습니다.'}
+            {' '}발행 시 알림을 예약합니다. 밤 11시부터 아침 8시까지는 발송을 미룹니다.
           </p>
         </div>
 
         <div className="card widget">
           <div className="widget-head">
-            <strong>유저 현황</strong>
+            <strong>앱 설치와 알림 등록</strong>
           </div>
           <div className="widget-metrics">
             <div>
@@ -343,13 +336,16 @@ export function DashboardPage() {
             </div>
             <div>
               <span className="stat-value accent">{userStats?.with_device_token ?? '—'}</span>
-              <span className="stat-label">푸시 가능</span>
+              <span className="stat-label">푸시 기기 등록</span>
             </div>
             <div>
               <span className="stat-value">{userStats?.notify_selected_game_news ?? '—'}</span>
-              <span className="stat-label">새소식 알림 ON</span>
+              <span className="stat-label">소식 알림 허용</span>
             </div>
           </div>
+          {userStats && userStats.with_device_token===0 && <span className="ops-warn" style={{color:'var(--danger)'}}>
+            알림을 보낼 기기가 없습니다. 앱 알림 권한과 기기 등록을 확인하세요.
+          </span>}
           {userStats && userStats.top_games.length > 0 ? (
             <p className="muted">
               인기 마이픽:{' '}
@@ -358,20 +354,20 @@ export function DashboardPage() {
                 .join(' · ')}
             </p>
           ) : (
-            <p className="muted">아직 마이픽 데이터가 없습니다.</p>
+            <p className="muted">{userStats?'아직 선택한 게임이 없습니다.':'설치 통계를 불러오지 못했습니다.'}</p>
           )}
         </div>
       </div>
 
       <div className="section-head">
-        <div className="section-title">검수 대기 큐</div>
+        <div className="section-title">검수할 소식</div>
         <button className="btn ghost sm" type="button" onClick={() => navigate('contents')}>
           전체 보기
         </button>
       </div>
       <div className="card list-card">
         {queue.length === 0 ? (
-          <p className="muted empty-line">검수할 소식이 없습니다. 수집되거나 작성된 초안이 여기에 표시됩니다.</p>
+          <p className="muted empty-line">{stats?.draft==null?'검수 목록을 확인 중이거나 요청에 실패했습니다.':'검수할 소식이 없습니다.'}</p>
         ) : (
           queue.map((item) => (
             <div key={item.id} className="queue-item">
@@ -393,7 +389,7 @@ export function DashboardPage() {
                 ) : null}
                 <div className="muted">
                   {item.game_name} · {KIND_LABEL[item.kind] ?? item.kind} · {timeAgo(item.created_at)}
-                  {item.official_url ? (
+                  {officialLink(item.official_url) ? (
                     <>
                       {' · '}
                       <a href={item.official_url} target="_blank" rel="noreferrer">
@@ -423,7 +419,7 @@ export function DashboardPage() {
                   disabled={busyId === item.id}
                   onClick={() => void approve(item)}
                 >
-                  {item.status === 'draft' ? '승인 (검수 완료)' : '발행'}
+                  {needsAttention(item) ? '문제 확인' : item.status === 'draft' ? '검수 완료' : '발행'}
                 </button>
                 <button className="btn ghost sm" type="button" onClick={() => openEditor(item)}>
                   수정 후 업로드
@@ -465,7 +461,7 @@ export function DashboardPage() {
                 </div>
                 <div className="muted">
                   {item.game_name} · {KIND_LABEL[item.kind] ?? item.kind} · 발행 {date(item.published_at)}
-                  {item.official_url ? (
+                  {officialLink(item.official_url) ? (
                     <>
                       {' · '}
                       <a href={item.official_url} target="_blank" rel="noreferrer">
@@ -589,7 +585,11 @@ export function DashboardPage() {
                   <span>{log.action}</span>
                 </div>
                 <div className="muted">
-                  {log.detail || log.entity_id} · {timeAgo(log.created_at)}
+                  {contents.find(x=>x.id===log.entity_id)?.title || sources.find(x=>x.id===log.entity_id)?.name || '작업 기록'} · {timeAgo(log.created_at)}
+                  {contents.filter(x=>x.id===log.entity_id).map(item=>
+                    <button key={item.id} className="btn ghost sm" onClick={()=>openEditor(item)}>소식 확인</button>)}
+                  {sources.filter(x=>x.id===log.entity_id).map(s=>
+                    <button key={s.id} className="btn ghost sm" onClick={()=>openSource(s.id)}>소스 설정</button>)}
                 </div>
               </div>
             </div>
@@ -600,9 +600,8 @@ export function DashboardPage() {
       <div className="card">
         <strong>발행 규칙</strong>
         <p className="muted">
-          기본 흐름은 초안 → 검수 완료 → 발행입니다. 자동 발행으로 설정한 신뢰 소스는 AI 요약이
-          품질 게이트를 통과할 때만 서버가 이 전이를 대행하며, 자동 발행 소식을 회수하면 해당
-          소스는 검수 모드로 강등됩니다. 잘못 나간 소식은 발행 회수로 즉시 내릴 수 있습니다.
+          초안을 검수한 뒤 발행하세요. 자동 발행으로 설정한 출처는 요약 검사를 통과하면 서버가 발행합니다.
+          자동으로 발행된 소식을 회수하면 해당 출처는 다시 검수가 필요합니다.
         </p>
       </div>
     </div>

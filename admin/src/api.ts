@@ -1,6 +1,29 @@
+import { track } from './operations/traffic';
+
 const TOKEN_KEY = 'piky.admin.token';
 const SESSION_EXPIRED_KEY = 'piky.admin.sessionExpired';
 const REQUEST_TIMEOUT_MS = 15_000;
+
+export class WriteResultUnknown extends Error {
+  constructor() {
+    super('서버의 처리 결과를 확인하지 못했습니다. 중복 요청을 피하려면 목록과 작업 이력을 먼저 확인하세요.');
+  }
+}
+
+// A validation response may echo the submitted URL, credentials or entire request.
+// Keep server details and transport exception messages out of the UI.
+function responseMessage(status: number, login: boolean) {
+  switch (status) {
+    case 400: case 422: return '입력한 값과 필수 항목을 확인해 주세요.';
+    case 401: return login ? '아이디와 비밀번호를 확인해 주세요.' : '세션이 만료되었습니다. 다시 로그인하세요.';
+    case 403: return '이 작업을 수행할 권한이 없습니다.';
+    case 404: return '대상을 찾지 못했습니다. 목록을 다시 확인하세요.';
+    case 409: return '이미 등록됐거나 상태가 변경됐습니다. 목록을 다시 확인하세요.';
+    case 413: return '입력 내용이나 파일 크기가 너무 큽니다.';
+    case 429: return '요청이 많습니다. 잠시 후 다시 시도해 주세요.';
+    default: return `서버에서 요청을 처리하지 못했습니다. (HTTP ${status})`;
+  }
+}
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -43,39 +66,42 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     else externalSignal.addEventListener('abort', forwardAbort, { once: true });
   }
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const trace = track(path, init.method);
+  const login = path.endsWith('/login');
+  const write = !login && !path.endsWith('/dry-run') && !['GET', 'HEAD'].includes(init.method ?? 'GET');
+  let status = 0;
+  let completed = false;
 
   try {
-    let res: Response;
-    try {
-      res = await fetch(path, { ...init, headers, signal: controller.signal });
-    } catch (error) {
-      if (controller.signal.aborted && !externalSignal?.aborted) {
-        throw new Error('서버 응답이 늦어 연결을 종료했습니다. 잠시 후 다시 시도해 주세요.');
-      }
-      throw error;
-    }
+    const res = await fetch(path, { ...init, headers, signal: controller.signal });
 
+    status = res.status;
     // 토큰 만료·폐기 시 조용한 401 폴링을 멈추고 로그인 화면으로 복귀한다
-    if (res.status === 401 && !path.endsWith('/login') && getToken()) {
+    if (res.status === 401 && !login && token && getToken() === token) {
       setToken(null);
       sessionStorage.setItem(SESSION_EXPIRED_KEY, '1');
       window.location.reload();
-      throw new Error('세션이 만료되었습니다. 다시 로그인하세요.');
     }
-    if (!res.ok) {
-      let detail = res.statusText;
-      try {
-        const body = await res.json();
-        detail = body.detail ?? JSON.stringify(body);
-      } catch {
-        /* ignore */
-      }
-      throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+    if (!res.ok) throw new Error();
+    const result = res.status === 204 ? undefined : await res.json();
+    if (write && init.method !== 'DELETE' && (!result || typeof result !== 'object' || Array.isArray(result))) {
+      throw new WriteResultUnknown();
     }
-    if (res.status === 204) return undefined as T;
-    return res.json() as Promise<T>;
+    completed = true;
+    return result as T;
+  } catch {
+    // A timeout, dropped connection, bad success body or gateway failure can
+    // happen after the server commits a mutation. Never retry automatically.
+    if (write && (status < 400 || status === 408 || status >= 500)) throw new WriteResultUnknown();
+    if (status >= 400) throw new Error(responseMessage(status, login));
+    if (externalSignal?.aborted) throw new Error('요청이 취소됐습니다.');
+    if (controller.signal.aborted) throw new Error('서버 응답이 늦습니다. 잠시 후 다시 시도해 주세요.');
+    throw new Error(status ? '서버 응답 형식을 확인할 수 없습니다.' : '서버에 연결하지 못했습니다.');
   } finally {
     clearTimeout(timeout);
+    trace(status, completed ? '완료' : externalSignal?.aborted ? '취소' :
+      controller.signal.aborted ? '시간 초과' : !status ? '연결 실패' :
+      status >= 400 ? '응답 오류' : '형식 오류');
     externalSignal?.removeEventListener('abort', forwardAbort);
   }
 }
