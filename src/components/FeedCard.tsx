@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { Image, Pressable, StyleSheet, View } from 'react-native';
+import { Image, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import { useCatalogImage } from '@/src/assets/useCatalogImage';
 import { AppText } from '@/src/components/AppText';
@@ -30,6 +30,9 @@ export function FeedCard({
   groupCount,
 }: Props) {
   const isHome = density === 'home';
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width < 350 || fontScale > 1.15;
+  const size = compact ? 42 : isHome ? 58 : 52;
   const accent =
     item.kind === 'popup' || item.kind === 'goods'
       ? theme.color.neonPurple
@@ -51,19 +54,20 @@ export function FeedCard({
         router.push({ pathname: '/content/[id]', params: { id: item.id, gameId: item.gameId } });
       }}
       accessibilityRole="button"
-      accessibilityLabel={`${item.gameName} ${item.title}`}
+      accessibilityLabel={`${item.gameName} ${kindLabel(item.kind)} ${item.title}`}
       style={({ pressed }) => [
         styles.card,
         isHome && styles.cardHome,
+        compact && styles.compactCard,
         isHome && isRead && styles.cardRead,
         pressed && styles.pressed,
       ]}
     >
-      <View style={[styles.thumb, isHome && styles.thumbHome]}>
+      <View style={[styles.thumb, { width: size, height: size }]}>
         {thumb && !(isFallback && item.themedFallback) ? (
           <Image source={thumb} style={styles.thumbImage} resizeMode="cover" onError={onImageError} />
         ) : (
-          <GameMark gameId={item.gameId} name={item.gameName} size={isHome ? 58 : 52} />
+          <GameMark gameId={item.gameId} name={item.gameName} size={size} />
         )}
       </View>
 
@@ -71,7 +75,7 @@ export function FeedCard({
         <View style={styles.metaRow}>
           <View style={[styles.dot, { backgroundColor: accent }]} />
           <AppText style={styles.game} numberOfLines={1}>
-            {item.gameName} · {kindLabel(item.kind)}
+            {item.gameName}{compact ? '' : ` · ${kindLabel(item.kind)}`}
           </AppText>
           {typeof groupCount === 'number' ? (
             <View style={styles.groupCount}>
@@ -88,7 +92,8 @@ export function FeedCard({
 
         <AppText
           style={[styles.title, isHome && styles.titleHome, isRead && styles.readTitle]}
-          numberOfLines={2}
+          numberOfLines={compact ? 3 : 2}
+          textBreakStrategy="balanced"
         >
           {item.title}
         </AppText>
@@ -103,7 +108,7 @@ export function FeedCard({
 
       <Ionicons
         name="chevron-forward"
-        size={18}
+        size={compact ? 14 : 18}
         color={theme.color.textMuted}
         style={styles.chevron}
       />
@@ -125,6 +130,7 @@ const styles = StyleSheet.create({
     padding: 12,
     marginBottom: 10,
   },
+  compactCard: { gap: 6 },
   cardRead: {
     opacity: 0.62,
   },
@@ -132,8 +138,6 @@ const styles = StyleSheet.create({
     backgroundColor: theme.color.surfaceContainerHigh,
   },
   thumb: {
-    width: 52,
-    height: 52,
     borderRadius: theme.radius.md,
     backgroundColor: theme.color.surfaceContainerHighest,
     overflow: 'hidden',
@@ -141,10 +145,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignSelf: 'flex-start',
     marginTop: 2,
-  },
-  thumbHome: {
-    width: 58,
-    height: 58,
   },
   thumbImage: {
     width: '100%',

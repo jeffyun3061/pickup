@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { Image, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { Image, Pressable, RefreshControl, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { imageAssets } from '@/src/assets/images';
@@ -119,6 +119,8 @@ function EventPeriodCard({ item, now }: { item: ContentItem; now: Date }) {
 /** 홈 — 매일 확인하는 개인화 요약 대시보드 */
 export default function HomeScreen() {
   const layout = useLayout();
+  const { width, height, fontScale } = useWindowDimensions();
+  const compact = width < 350 || height < 720 || fontScale > 1.15;
   const { preferences, setGameIds } = useApp();
   const { loading, refreshing, offline, lastUpdatedAt, mine, content, games, refresh } = useCatalog();
   const readIds = useIdSet(readStore);
@@ -168,10 +170,10 @@ export default function HomeScreen() {
         <View style={{ paddingHorizontal: layout.margin }}><AppHeader title="홈" /></View>
         <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={theme.color.neonYellow} colors={[theme.color.neonYellow]} progressBackgroundColor={theme.color.surfaceContainerHigh} />}>
           {offline ? <View style={{ paddingHorizontal: layout.margin }}><OfflineBanner lastUpdatedAt={lastUpdatedAt} onRetry={() => void refresh()} /></View> : null}
-          <View style={[styles.hero, { marginHorizontal: layout.margin }]}>
+          <View style={[styles.hero, compact && styles.compactHero, { marginHorizontal: layout.margin }]}>
             <Image source={imageAssets.heroRoom} style={styles.heroImage} resizeMode="cover" />
             <LinearGradient colors={['rgba(19,19,20,0.04)', 'rgba(19,19,20,0.08)', 'rgba(19,19,20,0.7)']} locations={[0, 0.6, 1]} style={StyleSheet.absoluteFill} />
-            <View style={styles.heroCopy}><AppText style={styles.heroEyebrow}>YOUR GAME, YOUR NEWS</AppText><AppText style={styles.heroMessage}>좋아하는 게임 소식만 빠르게</AppText></View>
+            <View style={styles.heroCopy}><AppText style={styles.heroEyebrow}>YOUR GAME, YOUR NEWS</AppText><AppText style={styles.heroMessage}>{compact ? '내 게임 소식만 빠르게' : '좋아하는 게임 소식만 빠르게'}</AppText></View>
           </View>
           <View style={{ paddingHorizontal: layout.margin }}>
             <View style={styles.segmentWrap}>
@@ -183,7 +185,7 @@ export default function HomeScreen() {
               {todayGroups.map((group) => <NewsGroupCard key={group.gameId} group={group} />)}
               {missedGroups.length > 0 ? <View style={styles.missedSection}><View style={styles.subHead}><AppText style={styles.subTitle}>놓친 소식</AppText><AppText style={styles.subCount}>{missedGroups.reduce((sum, group) => sum + group.items.length, 0)}개</AppText></View>{missedGroups.map((group) => <NewsGroupCard key={`missed-${group.gameId}`} group={group} />)}</View> : null}
               {!hasHomeNews && selectedCount > 0 ? <TodayNoNewsState onRefresh={() => void refresh()} /> : null}
-              {!hasHomeNews && selectedCount === 0 ? <EmptyState icon="game-controller-outline" title="내 게임을 등록해보세요" description="고른 게임의 오늘 소식을 모아드릴게요." actionLabel="내 게임 고르기" onAction={() => router.push('/(tabs)/games')} /> : null}
+              {!hasHomeNews && selectedCount === 0 ? <EmptyState icon="game-controller-outline" title="내 게임을 등록해보세요" description={compact ? '오늘 소식을 모아 볼 수 있어요.' : '고른 게임의 오늘 소식을 모아드릴게요.'} actionLabel="내 게임 고르기" onAction={() => router.push('/(tabs)/games')} /> : null}
             </> : null}
             {!loading && homeTab === 'events' ? events.length > 0 ? events.map((item) => <EventPeriodCard key={item.id} item={item} now={now} />) : <EmptyState icon="calendar-outline" title="진행 중인 이벤트가 없어요" description="공식 공지에 시작일과 종료일이 함께 확인된 콘텐츠만 표시합니다." /> : null}
             {!loading && selectedCount === 0 && popularGames.length > 0 && homeTab === 'news' ? <View style={styles.popularBlock}><AppText style={styles.popularTitle}>지금 인기 게임</AppText>{popularGames.map((game) => <View key={game.id} style={styles.popularRow}><View style={[styles.popularSwatch, { backgroundColor: game.color }]}><AppText style={styles.popularInitial}>{game.initial}</AppText></View><View style={styles.popularBody}><AppText style={styles.popularName} numberOfLines={1}>{game.name}</AppText><AppText style={styles.popularGenre} numberOfLines={1}>{game.genre} · 관심 {game.interestCount.toLocaleString('ko-KR')}</AppText></View><Pressable onPress={() => setGameIds([...preferences.gameIds, game.id])} style={styles.popularAdd} accessibilityRole="button" accessibilityLabel={`${game.name} 마이픽 추가`}><Ionicons name="add" size={18} color={theme.color.onPrimary} /></Pressable></View>)}</View> : null}
@@ -197,6 +199,7 @@ export default function HomeScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: theme.color.background }, safe: { flex: 1 }, scroll: { paddingBottom: 36 },
+  compactHero: { height: 134, marginBottom: 14 },
   hero: { height: 190, borderRadius: theme.radius.xl, overflow: 'hidden', marginBottom: 22, backgroundColor: theme.color.surfaceContainerLow }, heroImage: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', height: '100%' }, heroCopy: { position: 'absolute', left: 18, right: 18, bottom: 16, gap: 3 }, heroEyebrow: { fontFamily: theme.font.label, fontSize: 9, letterSpacing: 1.4, color: theme.color.neonYellow }, heroMessage: { fontFamily: theme.font.headlineSemi, fontSize: 18, color: theme.color.onSurface },
   segmentWrap: { flexDirection: 'row', padding: 4, gap: 4, backgroundColor: theme.color.surfaceContainerHigh, borderWidth: 1, borderColor: theme.color.outlineVariant, borderRadius: theme.radius.sm, marginBottom: 13 }, segmentItem: { flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 4 }, segmentItemActive: { backgroundColor: theme.color.primaryContainer }, segmentText: { fontFamily: theme.font.bodySemi, fontSize: 13, color: theme.color.textMuted }, segmentTextActive: { color: theme.color.onPrimary },
   group: { marginBottom: 12 },
