@@ -73,6 +73,17 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: 이 실행에서만 쓸 Android 디버그 키 생성
+        working-directory: android/app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -e debug.keystore
+          umask 077
+          keytool -genkeypair -noprompt -keystore debug.keystore -storetype JKS \
+            -alias androiddebugkey -storepass android -keypass android \
+            -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Android Debug,O=Android,C=US"
+          test -s debug.keystore
       - name: Gradle 디버그 APK 빌드
         run: bash ./gradlew :app:assembleDebug --no-daemon --stacktrace
         env:
