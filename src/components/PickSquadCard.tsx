@@ -4,6 +4,7 @@ import { Image, Pressable, StyleSheet, View } from 'react-native';
 
 import { useCatalogImage } from '@/src/assets/useCatalogImage';
 import { AppText } from '@/src/components/AppText';
+import { GameMark } from '@/src/components/GameMark';
 import type { Game } from '@/src/domain/models';
 import { theme } from '@/src/theme/tokens';
 
@@ -44,26 +45,10 @@ export function PickSquadCard({
         pressed && { opacity: 0.92 },
       ]}
     >
-      {cover ? (
-        <>
-          <Image
-            source={cover}
-            style={styles.cover}
-            resizeMode="cover"
-            blurRadius={isFallback && game.themedFallback && !isGeneratedGameArt ? 3 : 0}
-            onError={onImageError}
-          />
-          {isFallback && game.themedFallback && !isGeneratedGameArt ? (
-            <View
-              pointerEvents="none"
-              style={[styles.mockTint, { backgroundColor: game.color }]}
-            />
-          ) : null}
-        </>
+      {cover && !(isFallback && game.themedFallback && !isGeneratedGameArt) ? (
+        <Image source={cover} style={styles.cover} resizeMode="cover" onError={onImageError} />
       ) : (
-        <View style={[styles.coverFallback, { backgroundColor: game.color }]}>
-          <AppText style={styles.initial}>{game.initial}</AppText>
-        </View>
+        <GameMark gameId={game.id} name={game.name} size={76} />
       )}
       <View style={styles.scrim} />
       {hasNew ? (
@@ -114,20 +99,6 @@ const styles = StyleSheet.create({
   cover: {
     ...StyleSheet.absoluteFill,
     opacity: 0.72,
-  },
-  mockTint: {
-    ...StyleSheet.absoluteFill,
-    opacity: 0.34,
-  },
-  coverFallback: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  initial: {
-    fontFamily: theme.font.headline,
-    fontSize: 36,
-    color: theme.color.onSurface,
   },
   scrim: {
     ...StyleSheet.absoluteFill,

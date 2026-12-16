@@ -42,6 +42,43 @@ beforeEach(() => {
   mocks.token.mockResolvedValue({ data: 'ExpoPushToken[fixture]' });
 });
 
+describe('알림에서 소식 상세 열기', () => {
+  async function tap(data: Record<string, unknown>) {
+    mocks.listen.mockReturnValue({ remove: vi.fn() });
+    const stop = await setupNotificationNavigation();
+    mocks.listen.mock.calls[0][0]({ notification: { request: { identifier: 'sample', content: { data } } } });
+    stop();
+  }
+
+  it.each(['game_kr-24', 'x'.repeat(64)])('단건 소식에 게임 ID %s를 전달한다', async gameId => {
+    await tap({ content_id: 'note_12', game_id: gameId });
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith(`/content/note_12?gameId=${gameId}`);
+  });
+
+  it.each([
+    undefined, null, 7, ['a'], '', ' a', 'a,b', 'a%2Cb', '../a', 'a/b', 'a\\b',
+    'a?gameId=b', 'a&gameId=b', 'a#b', 'a\n', 'x'.repeat(65),
+  ].map(gameId => ({ gameId })))('게임 ID가 없거나 잘못되면 기존 주소를 유지한다 (%#)', async ({ gameId }) => {
+    await tap({ content_id: 'note_12', game_id: gameId });
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith('/content/note_12');
+  });
+
+  it.each(['note?gameId=other', '../note', 'note%2Fother', '..'])('소식 ID로 경로를 변경할 수 없다 (%s)', async contentId => {
+    await tap({ content_id: contentId, game_id: 'game' });
+    expect(mocks.push).not.toHaveBeenCalled();
+  });
+
+  it('묶음 알림은 게임 ID와 관계없이 소식 목록으로 이동한다', async () => {
+    await tap({ content_id: 'note_12', game_id: 'game', content_count: 2 });
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith('/(tabs)/news');
+  });
+
+  it('서비스 공지 경로에는 게임 ID를 붙이지 않는다', async () => {
+    await tap({ announcement_id: 'notice', game_id: 'game' });
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith('/announcement/notice');
+  });
+});
+
 describe('기기 알림 등록', () => {
   it('앱 실행 시 탭 응답이 다시 들어와도 한 번만 열고 구독을 해제한다', async () => {
     const response = { notification: { request: { identifier: 'sample', content: { data: { content_id: 'note' } } } } };

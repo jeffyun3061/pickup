@@ -4,6 +4,7 @@ import { Image, Pressable, StyleSheet, View } from 'react-native';
 
 import { useCatalogImage } from '@/src/assets/useCatalogImage';
 import { AppText } from '@/src/components/AppText';
+import { GameMark } from '@/src/components/GameMark';
 import { formatRelativeTime, kindLabel, type ContentItem } from '@/src/domain/models';
 import { bookmarkStore, readStore, useIdSet } from '@/src/state/idSetStore';
 import { theme } from '@/src/theme/tokens';
@@ -47,7 +48,7 @@ export function FeedCard({
     <Pressable
       onPress={() => {
         readStore.add(item.id);
-        router.push(`/content/${item.id}`);
+        router.push({ pathname: '/content/[id]', params: { id: item.id, gameId: item.gameId } });
       }}
       accessibilityRole="button"
       accessibilityLabel={`${item.gameName} ${item.title}`}
@@ -59,27 +60,10 @@ export function FeedCard({
       ]}
     >
       <View style={[styles.thumb, isHome && styles.thumbHome]}>
-        {thumb ? (
-          <>
-            <Image
-              source={thumb}
-              style={styles.thumbImage}
-              resizeMode="cover"
-              blurRadius={isFallback && item.themedFallback ? 3 : 0}
-              onError={onImageError}
-            />
-            {isFallback && item.themedFallback ? (
-              <View
-                pointerEvents="none"
-                style={[
-                  styles.mockTint,
-                  { backgroundColor: item.fallbackColor ?? theme.color.neonPurple },
-                ]}
-              />
-            ) : null}
-          </>
+        {thumb && !(isFallback && item.themedFallback) ? (
+          <Image source={thumb} style={styles.thumbImage} resizeMode="cover" onError={onImageError} />
         ) : (
-          <AppText style={styles.thumbText}>{item.gameName.slice(0, 1)}</AppText>
+          <GameMark gameId={item.gameId} name={item.gameName} size={isHome ? 58 : 52} />
         )}
       </View>
 
@@ -165,15 +149,6 @@ const styles = StyleSheet.create({
   thumbImage: {
     width: '100%',
     height: '100%',
-  },
-  mockTint: {
-    ...StyleSheet.absoluteFill,
-    opacity: 0.32,
-  },
-  thumbText: {
-    fontFamily: theme.font.headline,
-    fontSize: 22,
-    color: theme.color.onSurface,
   },
   body: {
     flex: 1,

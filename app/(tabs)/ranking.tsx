@@ -3,6 +3,7 @@ import { Image, StyleSheet, View } from 'react-native';
 import { useCatalogImage } from '@/src/assets/useCatalogImage';
 import { AppHeader } from '@/src/components/AppHeader';
 import { AppText } from '@/src/components/AppText';
+import { GameMark } from '@/src/components/GameMark';
 import { OfflineBanner } from '@/src/components/OfflineBanner';
 import { Screen } from '@/src/components/Screen';
 import { EmptyState, LoadingState } from '@/src/components/StateBlocks';
@@ -36,23 +37,10 @@ function PodiumAvatar({
         },
       ]}
     >
-      {src ? (
-        <>
-          <Image
-            source={src}
-            style={styles.avatarImg}
-            resizeMode="cover"
-            blurRadius={isFallback && row.themedFallback && !isGeneratedGameArt ? 3 : 0}
-            onError={onError}
-          />
-          {isFallback && row.themedFallback && !isGeneratedGameArt ? (
-            <View style={[styles.mockTint, { backgroundColor: row.color }]} />
-          ) : null}
-        </>
+      {src && !(isFallback && row.themedFallback && !isGeneratedGameArt) ? (
+        <Image source={src} style={styles.avatarImg} resizeMode="cover" onError={onError} />
       ) : (
-        <View style={[styles.avatarFallback, { backgroundColor: row.color }]}>
-          <AppText style={styles.initial}>{row.initial}</AppText>
-        </View>
+        <GameMark gameId={row.gameId} name={row.gameName} size={size} />
       )}
     </View>
   );
@@ -66,23 +54,10 @@ function RankingAvatar({ row }: { row: RankingRow }) {
   );
   return (
     <View style={styles.rowAvatar}>
-      {source ? (
-        <>
-          <Image
-            source={source}
-            style={styles.rowImg}
-            resizeMode="cover"
-            blurRadius={isFallback && row.themedFallback && !isGeneratedGameArt ? 3 : 0}
-            onError={onError}
-          />
-          {isFallback && row.themedFallback && !isGeneratedGameArt ? (
-            <View style={[styles.mockTint, { backgroundColor: row.color }]} />
-          ) : null}
-        </>
+      {source && !(isFallback && row.themedFallback && !isGeneratedGameArt) ? (
+        <Image source={source} style={styles.rowImg} resizeMode="cover" onError={onError} />
       ) : (
-        <View style={[styles.rowFallback, { backgroundColor: row.color }]}>
-          <AppText style={styles.initial}>{row.initial}</AppText>
-        </View>
+        <GameMark gameId={row.gameId} name={row.gameName} size={40} />
       )}
     </View>
   );
@@ -241,19 +216,6 @@ const styles = StyleSheet.create({
     backgroundColor: theme.color.surfaceContainerHigh,
   },
   avatarImg: { width: '100%', height: '100%' },
-  mockTint: {
-    ...StyleSheet.absoluteFill,
-    opacity: 0.34,
-  },
-  avatarFallback: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  initial: {
-    fontFamily: theme.font.headlineSemi,
-    color: '#fff',
-  },
   podRank: {
     fontFamily: theme.font.headline,
     fontSize: 20,
@@ -314,9 +276,4 @@ const styles = StyleSheet.create({
     borderColor: theme.color.outlineVariant,
   },
   rowImg: { width: '100%', height: '100%' },
-  rowFallback: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
 });

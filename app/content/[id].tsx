@@ -2,12 +2,14 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Linking from 'expo-linking';
 import { useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Image, Pressable, Share, StyleSheet, View } from 'react-native';
+import { Alert, Image, Pressable, Share, StyleSheet, View } from 'react-native';
 
 import { useCatalogImage } from '@/src/assets/useCatalogImage';
 import { imageAssets } from '@/src/assets/images';
 import { AppHeader } from '@/src/components/AppHeader';
 import { AppText } from '@/src/components/AppText';
+import { GameMark } from '@/src/components/GameMark';
+import { OfflineBanner } from '@/src/components/OfflineBanner';
 import { Screen } from '@/src/components/Screen';
 import { EmptyState, LoadingState } from '@/src/components/StateBlocks';
 import { catalogRepository } from '@/src/data/catalog';
@@ -16,6 +18,7 @@ import {
   kindLabel,
   type ContentItem,
 } from '@/src/domain/models';
+import { useCatalog } from '@/src/hooks/useCatalog';
 import { bookmarkStore, readStore, useIdSet } from '@/src/state/idSetStore';
 import { theme } from '@/src/theme/tokens';
 
@@ -63,9 +66,16 @@ function formatImpactSummary(value: string): string {
 }
 
 export default function ContentDetailScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
-  const [loading, setLoading] = useState(true);
-  const [item, setItem] = useState<ContentItem | null>(null);
+  const { id, gameId } = useLocalSearchParams<{ id: string; gameId?: string }>();
+  const { loading, offline, lastUpdatedAt, content, mine, refresh } = useCatalog();
+  const listed = content.find(row => row.id === id) ?? mine.find(row => row.id === id);
+  const scopeId = typeof gameId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(gameId) ? gameId : undefined;
+  const [attempt, setAttempt] = useState(0);
+  const [lookup, setLookup] = useState<{
+    id: string; scopeId?: string; item?: ContentItem; failed: boolean; attempt: number;
+  }>();
+  const result = lookup?.id === id && lookup?.scopeId === scopeId && lookup?.attempt === attempt ? lookup : undefined;
+  const item = listed ?? result?.item;
   const { source: cover, isFallback, onError: onImageError } = useCatalogImage(
     item?.imageUrl,
     item?.imageKey,
@@ -74,22 +84,19 @@ export default function ContentDetailScreen() {
   const bookmarked = item ? bookmarkStore.has(item.id) : false;
 
   useEffect(() => {
+    if (loading || listed || !id) return;
+    // 오래된 알림은 전체 목록에서 밀려날 수 있어 해당 게임의 공개 기록도 확인한다.
     let mounted = true;
-    (async () => {
-      setLoading(true);
-      try {
-        const list = await catalogRepository.listContent('all', []);
-        if (mounted) setItem(list.find((x) => x.id === id) ?? null);
-      } catch {
-        if (mounted) setItem(null);
-      } finally {
-        if (mounted) setLoading(false);
-      }
-    })();
-    return () => {
-      mounted = false;
-    };
-  }, [id]);
+    const request = scopeId
+      ? catalogRepository.listContent('mine', [scopeId])
+      : catalogRepository.listContent('all', []);
+    void request.then(rows => {
+      if (mounted) setLookup({ id, scopeId, attempt, failed: false, item: rows.find(row => row.id === id) });
+    }).catch(() => {
+      if (mounted) setLookup({ id, scopeId, attempt, failed: true });
+    });
+    return () => { mounted = false; };
+  }, [id, scopeId, loading, listed, attempt]);
 
   useEffect(() => {
     if (item) readStore.add(item.id);
@@ -106,7 +113,16 @@ export default function ContentDetailScreen() {
     }
   };
 
-  if (loading) {
+  async function openOfficial(url: string) {
+    try {
+      if (!/^https?:\/\//i.test(url)) throw new Error('Unsupported link');
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert('링크를 열 수 없어요', '인터넷 연결과 기본 브라우저를 확인한 후 다시 시도해 주세요.');
+    }
+  }
+
+  if (loading || (!listed && id && !result)) {
     return (
       <Screen>
         <AppHeader showBack brand title="소식 상세" rightSlot={null} />
@@ -120,8 +136,10 @@ export default function ContentDetailScreen() {
       <Screen>
         <AppHeader showBack brand title="소식 상세" rightSlot={null} />
         <EmptyState
-          title="소식을 찾을 수 없어요"
-          description="아직 발행되지 않았거나 잘못된 링크입니다."
+          title={result?.failed ? '소식을 불러오지 못했어요' : '소식을 찾을 수 없어요'}
+          description={result?.failed ? '인터넷 연결을 확인하고 다시 시도해 주세요.' : '공개가 종료됐거나 링크가 잘못됐을 수 있어요.'}
+          actionLabel={id ? '다시 시도' : undefined}
+          onAction={() => setAttempt(previous => previous + 1)}
         />
       </Screen>
     );
@@ -130,29 +148,17 @@ export default function ContentDetailScreen() {
   return (
     <Screen>
       <AppHeader showBack brand title="소식 상세" rightSlot={null} />
-      {cover ? (
-        <View style={styles.coverWrap}>
-          <Image
-            source={cover}
-            style={styles.cover}
-            resizeMode="cover"
-            blurRadius={isFallback && item.themedFallback ? 4 : 0}
-            onError={onImageError}
-          />
-          {isFallback && item.themedFallback ? (
-            <View
-              pointerEvents="none"
-              style={[
-                styles.mockTint,
-                { backgroundColor: item.fallbackColor ?? theme.color.neonPurple },
-              ]}
-            />
-          ) : null}
-          <View style={styles.coverBadge}>
-            <AppText style={styles.coverBadgeText}>{kindLabel(item.kind)}</AppText>
-          </View>
+      {offline && listed ? <OfflineBanner lastUpdatedAt={lastUpdatedAt} onRetry={() => void refresh()} /> : null}
+      <View style={[styles.coverWrap, (!cover || (isFallback && item.themedFallback)) && styles.markWrap]}>
+        {cover && !(isFallback && item.themedFallback) ? (
+          <Image source={cover} style={styles.cover} resizeMode="cover" onError={onImageError} />
+        ) : (
+          <GameMark gameId={item.gameId} name={item.gameName} banner size={86} />
+        )}
+        <View style={styles.coverBadge}>
+          <AppText style={styles.coverBadgeText}>{kindLabel(item.kind)}</AppText>
         </View>
-      ) : null}
+      </View>
       <View style={styles.hero}>
         <View style={styles.heroTop}>
           <AppText variant="label" style={styles.heroGameName}>{item.gameName}</AppText>
@@ -182,24 +188,24 @@ export default function ContentDetailScreen() {
             </Pressable>
           </View>
         </View>
-        <AppText variant="display" style={styles.title}>
+        <AppText variant="display" textBreakStrategy="balanced" style={styles.title}>
           {item.title}
         </AppText>
       </View>
 
       {item.startsAt || item.endsAt || item.place ? (
         <View style={styles.block}>
-          <AppText variant="label">일정·장소</AppText>
+          <AppText variant="label">일정·장소{item.startsAt || item.endsAt ? ' · 한국 시간' : ''}</AppText>
           {item.startsAt ? (
             <View style={styles.infoRow}>
               <Ionicons name="calendar-outline" size={15} color={theme.color.neonYellow} />
-              <AppText variant="body">시작 {formatKstDate(item.startsAt)}</AppText>
+              <AppText variant="body" style={styles.schedule}>시작 {formatKstDate(item.startsAt)}</AppText>
             </View>
           ) : null}
           {item.endsAt ? (
             <View style={styles.infoRow}>
               <Ionicons name="time-outline" size={15} color={theme.color.neonYellow} />
-              <AppText variant="body">종료 {formatKstDate(item.endsAt)}</AppText>
+              <AppText variant="body" style={styles.schedule}>종료 {formatKstDate(item.endsAt)}</AppText>
             </View>
           ) : null}
           {item.place ? (
@@ -212,7 +218,7 @@ export default function ContentDetailScreen() {
           ) : null}
           {item.reservationUrl ? (
             <Pressable
-              onPress={() => void Linking.openURL(item.reservationUrl!)}
+              onPress={() => void openOfficial(item.reservationUrl!)}
               style={styles.reserveBtn}
             >
               <Ionicons name="ticket-outline" size={16} color={theme.color.neonYellow} />
@@ -241,7 +247,7 @@ export default function ContentDetailScreen() {
           <View style={styles.speechTail} />
         {item.analysis ? (
           <>
-            <AppText variant="body" style={styles.analysisSummary} numberOfLines={3}>
+            <AppText variant="body" style={styles.analysisSummary}>
               {formatImpactSummary(item.analysis.impactSummary)}
             </AppText>
             <View style={styles.analysisMetrics}>
@@ -261,19 +267,19 @@ export default function ContentDetailScreen() {
           </>
         ) : (
           <AppText variant="body" style={styles.analysisPending}>
-            피키가 내용을 정리하고 있어요.
+            아직 분석이 없어요. 정확한 내용은 공식 원문에서 확인해 주세요.
           </AppText>
         )}
         </View>
       </View>
       <Pressable
-        onPress={() => void Linking.openURL(item.officialUrl)}
+        onPress={() => void openOfficial(item.officialUrl)}
         style={styles.cta}
       >
         <Ionicons name="open-outline" size={18} color={theme.color.onPrimary} />
         <AppText style={styles.ctaText}>공식 원문 보기</AppText>
       </Pressable>
-      <AppText variant="caption" style={styles.sourceNote} numberOfLines={2}>
+      <AppText variant="caption" style={styles.sourceNote}>
         피키의 요약은 참고용이에요 · 자세한 내용은 공식 원문을 확인해 주세요.
       </AppText>
     </Screen>
@@ -291,10 +297,7 @@ const styles = StyleSheet.create({
     backgroundColor: theme.color.surfaceContainerHighest,
   },
   cover: { width: '100%', height: '100%' },
-  mockTint: {
-    ...StyleSheet.absoluteFill,
-    opacity: 0.34,
-  },
+  markWrap: { height: 96 },
   coverBadge: {
     position: 'absolute',
     top: 12,
@@ -320,15 +323,16 @@ const styles = StyleSheet.create({
   },
   heroTop: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
   },
-  heroGameName: { flex: 1, minWidth: 0 },
+  heroGameName: { flexGrow: 1, flexShrink: 1, minWidth: 100 },
   heroActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 18,
     flexShrink: 0,
   },
   publishedAt: { color: theme.color.textMuted },
@@ -354,7 +358,8 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
     color: theme.color.neonYellow,
   },
-  title: { fontSize: 24, lineHeight: 30 },
+  title: { fontSize: 20, lineHeight: 28 },
+  schedule: { flex: 1 },
   block: {
     backgroundColor: theme.color.surfaceContainer,
     borderWidth: 1,
@@ -432,7 +437,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   analysisKey: {
-    width: 92,
+    flexShrink: 1,
     color: theme.color.textMuted,
     fontFamily: theme.font.label,
     fontSize: 12,

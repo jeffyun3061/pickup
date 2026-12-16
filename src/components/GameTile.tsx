@@ -3,6 +3,7 @@ import { Image, Pressable, StyleSheet, View } from 'react-native';
 
 import { useCatalogImage } from '@/src/assets/useCatalogImage';
 import { AppText } from '@/src/components/AppText';
+import { GameMark } from '@/src/components/GameMark';
 import type { Game } from '@/src/domain/models';
 import { theme } from '@/src/theme/tokens';
 
@@ -33,39 +34,10 @@ export function GameTile({ game, selected, onPress }: Props) {
       ]}
     >
       <View style={styles.coverWrap}>
-        {cover ? (
-          <>
-            <View
-              pointerEvents="none"
-              style={[styles.coverPlaceholder, { backgroundColor: game.color || theme.color.surfaceContainerHighest }]}
-            >
-              <AppText style={styles.placeholderInitial}>
-                {game.initial || game.name.slice(0, 1)}
-              </AppText>
-            </View>
-            <Image
-              source={cover}
-              style={styles.cover}
-              resizeMode="cover"
-              blurRadius={isFallback && game.themedFallback && !isGeneratedGameArt ? 3 : 0}
-              onError={onImageError}
-            />
-            {isFallback && game.themedFallback && !isGeneratedGameArt ? (
-              <View
-                pointerEvents="none"
-                style={[styles.mockTint, { backgroundColor: game.color }]}
-              />
-            ) : null}
-          </>
+        {cover && !(isFallback && game.themedFallback && !isGeneratedGameArt) ? (
+          <Image source={cover} style={styles.cover} resizeMode="cover" onError={onImageError} />
         ) : (
-          <View
-            style={[
-              styles.coverFallback,
-              { backgroundColor: game.color || theme.color.surfaceContainerHighest },
-            ]}
-          >
-            <AppText style={styles.initial}>{game.initial || game.name.slice(0, 1)}</AppText>
-          </View>
+          <GameMark gameId={game.id} name={game.name} size={80} />
         )}
         <View style={styles.coverScrim} />
         {selected ? (
@@ -111,33 +83,9 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
   },
-  coverPlaceholder: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  placeholderInitial: {
-    fontFamily: theme.font.headline,
-    color: 'rgba(255,255,255,0.82)',
-    fontSize: 28,
-  },
-  mockTint: {
-    ...StyleSheet.absoluteFill,
-    opacity: 0.34,
-  },
-  coverFallback: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   coverScrim: {
     ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(19,19,20,0.18)',
-  },
-  initial: {
-    fontFamily: theme.font.headline,
-    color: theme.color.onSurface,
-    fontSize: 22,
   },
   name: { marginTop: 2 },
   check: {

@@ -214,26 +214,51 @@ export function countUnreadByGame(
   return counts;
 }
 
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+/** 서버의 명시된 오프셋을 우선하고 시간대 없는 기존 일정은 한국 시각으로 읽는다. */
+export function parseKstInstant(iso?: string): number {
+  if (!iso) return NaN;
+  const parts = /^(\d{4}-\d{2}-\d{2})(?:[T ]((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/i.exec(iso);
+  if (!parts) return NaN;
+  const [, date, time = '00:00:00', zone = '+09:00'] = parts;
+  // Date.parse는 2월 30일 등을 다음 달로 보정할 수 있다.
+  const midnight = new Date(date + 'T00:00:00Z');
+  if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== date) return NaN;
+  const offset = zone.length === 5 ? zone.slice(0, 3) + ':' + zone.slice(3) : zone.toUpperCase();
+  return Date.parse(date + 'T' + time + offset);
+}
+
+function kstDay(ms: number): number {
+  return Math.floor((ms + KST_OFFSET_MS) / 86_400_000);
+}
+
+export function isTodayKst(iso: string, now: Date = new Date()): boolean {
+  return kstDay(parseKstInstant(iso)) === kstDay(now.getTime());
+}
+
+function daysUntilEnd(endsAt: string | undefined, now: Date): number | null {
+  const end = parseKstInstant(endsAt);
+  const current = now.getTime();
+  if (!Number.isFinite(end) || !Number.isFinite(current)) return null;
+  return end < current ? -1 : kstDay(end) - kstDay(current);
+}
+
 /** 기간 카드에 넣을 수 있는 콘텐츠인지 판정한다. 시작·종료일이 모두 명시되어야 한다. */
 export function isActiveTimeBound(
   item: Pick<ContentItem, 'kind' | 'startsAt' | 'endsAt'>,
   now: Date = new Date(),
 ): boolean {
   if (!item.startsAt || !item.endsAt) return false;
-  const start = new Date(item.startsAt).getTime();
-  const end = new Date(item.endsAt).getTime();
+  const start = parseKstInstant(item.startsAt);
+  const end = parseKstInstant(item.endsAt);
   const current = now.getTime();
   return Number.isFinite(start) && Number.isFinite(end) && start <= current && current <= end;
 }
 
 export function eventCountdownLabel(endsAt?: string, now: Date = new Date()): string | null {
-  if (!endsAt) return null;
-  const end = new Date(endsAt);
-  if (Number.isNaN(end.getTime())) return null;
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate()).getTime();
-  const days = Math.round((endDay - today) / 86_400_000);
-  if (days < 0) return null;
+  const days = daysUntilEnd(endsAt, now);
+  if (days === null || days < 0) return null;
   if (days === 0) return '오늘 종료';
   if (days === 1) return '내일 종료';
   if (days === 3) return '종료 D-3';
@@ -244,26 +269,25 @@ export function isOfflineKind(kind: ContentKind): boolean {
   return kind === 'popup' || kind === 'goods';
 }
 
-export function formatKstDate(iso?: string): string {
-  if (!iso) return '';
+export function formatKstDate(iso?: string, now: Date = new Date()): string {
+  const timestamp = parseKstInstant(iso);
+  if (!Number.isFinite(timestamp)) return '';
+  const sameYear = new Date(timestamp + KST_OFFSET_MS).getUTCFullYear()
+    === new Date(now.getTime() + KST_OFFSET_MS).getUTCFullYear();
   return new Intl.DateTimeFormat('ko-KR', {
+    year: sameYear ? undefined : 'numeric',
     month: 'numeric',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
     timeZone: 'Asia/Seoul',
-  }).format(new Date(iso));
+  }).format(timestamp);
 }
 
 /** 이벤트 마감 D-day 라벨. 마감 14일 이내만 표시, 지났으면 '종료' */
 export function dDayLabel(endsAt?: string, now: Date = new Date()): string | null {
-  if (!endsAt) return null;
-  const end = new Date(endsAt);
-  if (Number.isNaN(end.getTime())) return null;
-  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  const days = Math.round(
-    (startOfDay(end).getTime() - startOfDay(now).getTime()) / 86_400_000,
-  );
+  const days = daysUntilEnd(endsAt, now);
+  if (days === null) return null;
   if (days < 0) return '종료';
   if (days === 0) return 'D-DAY';
   if (days <= 14) return `D-${days}`;
@@ -273,7 +297,7 @@ export function dDayLabel(endsAt?: string, now: Date = new Date()): string | nul
 /** 토스식 상대 시간: 방금 전 / N분 전 / N시간 전 / N일 전 / 그 외 날짜 */
 export function formatRelativeTime(iso?: string, now: Date = new Date()): string {
   if (!iso) return '';
-  const then = new Date(iso);
+  const then = new Date(parseKstInstant(iso));
   const diffMs = now.getTime() - then.getTime();
   if (Number.isNaN(diffMs)) return '';
   const minutes = Math.floor(diffMs / 60000);

@@ -148,8 +148,15 @@ function routeFromNotification(data: NotificationData): void {
     typeof data.announcement_id === 'string' ? data.announcement_id : null;
   const contentCount = typeof data.content_count === 'number' ? data.content_count : 1;
   if (contentId && contentCount > 1) router.push('/(tabs)/news' as Href);
-  else if (contentId) router.push(`/content/${contentId}`);
-  else if (announcementId) router.push(`/announcement/${announcementId}`);
+  else if (contentId) {
+    // Keep the article ID in one path segment. It must not supply its own query.
+    if (/[/\\?#%\s\x00-\x1f\x7f]/.test(contentId) || contentId === '.' || contentId === '..') return;
+    const gameId = data.game_id;
+    // The mine endpoint splits game IDs on commas. Forward exactly one ID or none.
+    const query = typeof gameId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(gameId)
+      ? `?gameId=${encodeURIComponent(gameId)}` : '';
+    router.push(`/content/${contentId}${query}`);
+  } else if (announcementId) router.push(`/announcement/${announcementId}`);
 }
 
 /**

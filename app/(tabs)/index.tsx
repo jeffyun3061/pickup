@@ -17,6 +17,8 @@ import {
   formatRelativeTime,
   isActiveTimeBound,
   isPresentationSeedContent,
+  isTodayKst,
+  parseKstInstant,
   type ContentItem,
 } from '@/src/domain/models';
 import { useCatalog } from '@/src/hooks/useCatalog';
@@ -27,15 +29,6 @@ import { theme } from '@/src/theme/tokens';
 
 type HomeTab = 'news' | 'events';
 type NewsGroup = { gameId: string; gameName: string; items: ContentItem[]; missed: boolean };
-
-function isToday(iso: string, now = new Date()): boolean {
-  const date = new Date(iso);
-  return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
-}
-
-function isPublished(iso: string, now = new Date()): boolean {
-  return +new Date(iso) <= +now;
-}
 
 /**
  * 앱을 열어 둔 상태에서도 오늘 소식·기간 종료 문구가 날짜 경계를 따라
@@ -106,7 +99,7 @@ function TodayNoNewsState({ onRefresh }: { onRefresh: () => void }) {
   );
 }
 
-function EventPeriodCard({ item }: { item: ContentItem }) {
+function EventPeriodCard({ item, now }: { item: ContentItem; now: Date }) {
   const description = item.summaryPoints?.[0];
   return (
     <View style={styles.eventCard}>
@@ -115,7 +108,7 @@ function EventPeriodCard({ item }: { item: ContentItem }) {
           <View style={styles.eventDot} />
           <AppText style={styles.eventGameName} numberOfLines={1}>{item.gameName}</AppText>
         </View>
-        <AppText style={styles.eventCountdown}>{eventCountdownLabel(item.endsAt)}</AppText>
+        <AppText style={styles.eventCountdown}>{eventCountdownLabel(item.endsAt, now)}</AppText>
       </View>
       <AppText style={styles.eventTitle} numberOfLines={2}>{item.title}</AppText>
       {description ? <AppText style={styles.eventDescription} numberOfLines={2}>{description}</AppText> : null}
@@ -143,8 +136,18 @@ export default function HomeScreen() {
     () => (catalogMode === 'api' ? source.filter((item) => !isPresentationSeedContent(item)) : source),
     [source],
   );
-  const todayItems = useMemo(() => homeSource.filter((item) => isPublished(item.publishedAt, now) && isToday(item.publishedAt, now)), [homeSource, now.getTime()]);
-  const missedItems = useMemo(() => homeSource.filter((item) => isPublished(item.publishedAt, now) && !isToday(item.publishedAt, now) && !readIds.includes(item.id)), [homeSource, readIds, now.getTime()]);
+  const { todayItems, missedItems } = useMemo(() => {
+    const todayItems: ContentItem[] = [];
+    const missedItems: ContentItem[] = [];
+    const read = new Set(readIds);
+    for (const item of homeSource) {
+      const published = parseKstInstant(item.publishedAt);
+      if (!Number.isFinite(published) || published > now.getTime()) continue;
+      if (isTodayKst(item.publishedAt, now)) todayItems.push(item);
+      else if (!read.has(item.id)) missedItems.push(item);
+    }
+    return { todayItems, missedItems };
+  }, [homeSource, readIds, now]);
   const todayGroups = useMemo(() => groupByGame(todayItems, readIds, false), [todayItems, readIds]);
   const missedGroups = useMemo(() => groupByGame(missedItems, readIds, true), [missedItems, readIds]);
   const events = useMemo(
@@ -153,8 +156,8 @@ export default function HomeScreen() {
         // 일반 공지의 날짜는 게시/적용 시각일 수 있다. 이벤트 기간 탭에는
         // 실제 기간형 콘텐츠만 노출해 공지와 기간 콘텐츠의 의미를 섞지 않는다.
         .filter((item) => item.kind !== 'update' && isActiveTimeBound(item, now))
-        .sort((a, b) => +new Date(a.endsAt ?? 0) - +new Date(b.endsAt ?? 0)),
-    [homeSource, now.getTime()],
+        .sort((a, b) => parseKstInstant(a.endsAt) - parseKstInstant(b.endsAt)),
+    [homeSource, now],
   );
   const hasHomeNews = todayGroups.length > 0 || missedGroups.length > 0;
   const popularGames = useMemo(() => [...games].sort((a, b) => b.interestCount - a.interestCount).slice(0, 3), [games]);
@@ -182,7 +185,7 @@ export default function HomeScreen() {
               {!hasHomeNews && selectedCount > 0 ? <TodayNoNewsState onRefresh={() => void refresh()} /> : null}
               {!hasHomeNews && selectedCount === 0 ? <EmptyState icon="game-controller-outline" title="내 게임을 등록해보세요" description="고른 게임의 오늘 소식을 모아드릴게요." actionLabel="내 게임 고르기" onAction={() => router.push('/(tabs)/games')} /> : null}
             </> : null}
-            {!loading && homeTab === 'events' ? events.length > 0 ? events.map((item) => <EventPeriodCard key={item.id} item={item} />) : <EmptyState icon="calendar-outline" title="진행 중인 이벤트가 없어요" description="공식 공지에 시작일과 종료일이 함께 확인된 콘텐츠만 표시합니다." /> : null}
+            {!loading && homeTab === 'events' ? events.length > 0 ? events.map((item) => <EventPeriodCard key={item.id} item={item} now={now} />) : <EmptyState icon="calendar-outline" title="진행 중인 이벤트가 없어요" description="공식 공지에 시작일과 종료일이 함께 확인된 콘텐츠만 표시합니다." /> : null}
             {!loading && selectedCount === 0 && popularGames.length > 0 && homeTab === 'news' ? <View style={styles.popularBlock}><AppText style={styles.popularTitle}>지금 인기 게임</AppText>{popularGames.map((game) => <View key={game.id} style={styles.popularRow}><View style={[styles.popularSwatch, { backgroundColor: game.color }]}><AppText style={styles.popularInitial}>{game.initial}</AppText></View><View style={styles.popularBody}><AppText style={styles.popularName} numberOfLines={1}>{game.name}</AppText><AppText style={styles.popularGenre} numberOfLines={1}>{game.genre} · 관심 {game.interestCount.toLocaleString('ko-KR')}</AppText></View><Pressable onPress={() => setGameIds([...preferences.gameIds, game.id])} style={styles.popularAdd} accessibilityRole="button" accessibilityLabel={`${game.name} 마이픽 추가`}><Ionicons name="add" size={18} color={theme.color.onPrimary} /></Pressable></View>)}</View> : null}
             {previewBrowse ? <AppText style={styles.previewLabel}>지금은 전체 소식을 미리 보여드려요</AppText> : null}
           </View>
