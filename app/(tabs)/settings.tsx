@@ -7,7 +7,7 @@ import { AppHeader } from '@/src/components/AppHeader';
 import { AppText } from '@/src/components/AppText';
 import { Screen } from '@/src/components/Screen';
 import { ToggleRow } from '@/src/components/ToggleRow';
-import { openNotificationSettings, requestPushAccess } from '@/src/data/pushBootstrap';
+import { openNotificationSettings, pushMessages, requestPushAccess } from '@/src/data/pushBootstrap';
 import { useCatalog } from '@/src/hooks/useCatalog';
 import { useApp } from '@/src/state/AppProvider';
 import { theme } from '@/src/theme/tokens';
@@ -28,13 +28,12 @@ export default function SettingsScreen() {
   const checkPush = async () => {
     setCheckingPush(true);
     try {
-      const granted = await requestPushAccess();
+      const status = await requestPushAccess(preferences);
+      const needsPermission = status === 'permission' || status === 'channel';
       Alert.alert(
-        granted ? '알림이 켜져 있어요' : '알림 권한이 필요해요',
-        granted
-          ? '대시보드에서 발행한 소식이 이 기기로 도착할 준비가 됐어요.'
-          : '휴대폰 설정에서 GamePickup 알림을 허용한 뒤 다시 시도해 주세요.',
-        granted
+        status === 'registered' ? '알림 등록 완료' : needsPermission ? '알림 권한이 필요해요' : '알림 등록 확인',
+        pushMessages[status],
+        !needsPermission
           ? [{ text: '확인' }]
           : [
               { text: '취소', style: 'cancel' },

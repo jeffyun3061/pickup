@@ -29,12 +29,13 @@
     "react-native-safe-area-context": "~5.7.0",
     "react-native-screens": "~4.26.0",
     "react-native-web": "~0.21.0",
-    "react-native-worklets": "0.10.1"
+    "react-native-worklets": "0.10.1",
+    "decode-uri-component": "file:tools/uri-decoder"
   },
   "devDependencies": {
     "@types/react": "~19.2.2",
     "typescript": "~6.0.3",
-    "vitest": "^3.2.4"
+    "vitest": "^4.1.12"
   },
   "scripts": {
     "start": "set NODE_OPTIONS=--dns-result-order=ipv4first&& expo start --dev-client --host lan --port 8081",
@@ -43,7 +44,7 @@
     "web": "expo start --web --port 8081",
     "release:check": "node scripts/release-preflight.mjs",
     "test:release": "node scripts/release-preflight.contract.mjs",
-    "eas-build-pre-install": "npm run release:check",
+    "eas-build-pre-install": "npm run release:check && node scripts/prepare-android-services.mjs",
     "smoke:api": "node scripts/api-smoke.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -53,7 +54,10 @@
     "uuid": "11.1.1",
     "metro": "0.84.5",
     "metro-config": "0.84.5",
-    "metro-transform-worker": "0.84.5"
+    "metro-transform-worker": "0.84.5",
+    "ws@7": "7.5.15",
+    "minimatch@>=7": "11.0.10",
+    "decode-uri-component": "$decode-uri-component"
   },
   "private": true
 }

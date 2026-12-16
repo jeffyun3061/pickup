@@ -4,11 +4,14 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
+import { AppState } from 'react-native';
+import type { DevicePushToken } from 'expo-notifications';
 
-import { bootstrapInstallationChannel } from '@/src/data/pushBootstrap';
+import { bootstrapInstallationChannel, listenForTokenChanges } from '@/src/data/pushBootstrap';
 import {
   defaultPreferences,
   preferencesStore,
@@ -40,13 +43,17 @@ const AppContext = createContext<AppContextValue | null>(null);
 export function AppProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [preferences, setPreferences] = useState<Preferences>(defaultPreferences);
+  const current = useRef(defaultPreferences);
+  const resetting = useRef(false);
 
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
         const loaded = await preferencesStore.load();
-        if (mounted) setPreferences(loaded);
+        if (!mounted) return;
+        current.current = loaded;
+        setPreferences(loaded);
 
         // 앱 화면은 네트워크를 기다리지 않는다.
         // API 미기동·오프라인이어도 먼저 진입하고 설치/푸시 동기화는 백그라운드에서 수행한다.
@@ -60,50 +67,67 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const persistAndSync = useCallback(async (next: Preferences) => {
+  useEffect(() => {
+    if (!ready) return;
+    const refresh = (device?: DevicePushToken) => {
+      if (!resetting.current && current.current.onboardingCompleted) {
+        void bootstrapInstallationChannel(current.current, false, device);
+      }
+    };
+    const foreground = AppState.addEventListener('change', state => {
+      if (state === 'active') refresh();
+    });
+    const stop = listenForTokenChanges(refresh);
+    return () => { foreground.remove(); stop(); };
+  }, [ready]);
+
+  const persistAndSync = useCallback(async (next: Preferences, prompt = false) => {
+    if (resetting.current) return;
+    current.current = next;
     setPreferences(next);
     await preferencesStore.save(next);
-    try {
-      await syncInstallationPreferences(next);
-    } catch {
-      /* 오프라인 시 로컬만 유지, 다음 기동/변경 때 재동기 */
-    }
+    if (current.current !== next || resetting.current) return;
+    if (prompt) void bootstrapInstallationChannel(next, true);
+    else void syncInstallationPreferences(next).catch(() => { /* 앱 복귀 시 재시도 */ });
   }, []);
 
   const completeOnboarding = useCallback(async (gameIds: string[]) => {
     const next = {
-      ...preferences,
+      ...current.current,
       onboardingCompleted: true,
       gameIds: normalizeGameIds(gameIds),
     };
-    await persistAndSync(next);
-    void bootstrapInstallationChannel(next);
-  }, [preferences, persistAndSync]);
+    await persistAndSync(next, true);
+  }, [persistAndSync]);
 
   const setGameIds = useCallback(async (gameIds: string[]) => {
-    const next = { ...preferences, gameIds: normalizeGameIds(gameIds) };
-    await persistAndSync(next);
-    if (next.gameIds.length > 0) {
-      void bootstrapInstallationChannel(next);
-    }
-  }, [preferences, persistAndSync]);
+    const next = { ...current.current, gameIds: normalizeGameIds(gameIds) };
+    await persistAndSync(next, next.gameIds.length > 0);
+  }, [persistAndSync]);
 
   const setNotifications = useCallback(
     async (notifications: Preferences['notifications']) => {
-      await persistAndSync({ ...preferences, notifications });
+      await persistAndSync({ ...current.current, notifications });
     },
-    [preferences, persistAndSync],
+    [persistAndSync],
   );
 
   const resetLocalData = useCallback(async () => {
     // 네트워크가 끊겨도 revokeInstallation 내부 1.5초 타임아웃 뒤에는
     // 로컬 데이터를 항상 삭제한다. 해지 함수가 credential도 정리한다.
-    await revokeInstallation().catch(() => undefined);
-    setPreferences(defaultPreferences);
-    await preferencesStore.clear();
-    bookmarkStore.clear();
-    readStore.clear();
-    await clearCatalogSnapshot();
+    if (resetting.current) return;
+    resetting.current = true;
+    try {
+      await revokeInstallation().catch(() => undefined);
+      current.current = defaultPreferences;
+      setPreferences(defaultPreferences);
+      await preferencesStore.clear();
+      bookmarkStore.clear();
+      readStore.clear();
+      await clearCatalogSnapshot();
+    } finally {
+      resetting.current = false;
+    }
   }, []);
 
   const value = useMemo(

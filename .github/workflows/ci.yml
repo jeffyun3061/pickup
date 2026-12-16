@@ -57,6 +57,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Newer runner JDKs emit a native-access warning on Prefab's stderr.
+      # AGP can treat that warning as an error while configuring CMake.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+      - name: Verify Android build runtime
+        run: java -version && bash ./gradlew --version
+        working-directory: android
       - uses: actions/setup-node@v4
         with:
           node-version: 22

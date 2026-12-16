@@ -5,6 +5,7 @@ ios/
 *.jks
 *.keystore
 credentials.json
+google-services.json
 *.p8
 *.p12
 *.key

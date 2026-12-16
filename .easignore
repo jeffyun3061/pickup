@@ -24,3 +24,4 @@ server/pytest-cache-files-/
 *.aab
 *.jks
 *.keystore
+google-services.json

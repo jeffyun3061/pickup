@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { needsAttention, officialLink, openReview, openSource } from '../operations/transfer';
 import { useVisibleRefresh } from '../operations/useVisibleRefresh';
 import { MonitorStrip } from '../operations/MonitorStrip';
+import { PikiDesk } from '../operations/PikiDesk';
 import {
   api,
   parseUtc,
@@ -210,6 +211,7 @@ export function DashboardPage() {
 
       {error ? <p className="error">{error}</p> : null}
       {notice ? <p className="notice">{notice}</p> : null}
+      <PikiDesk users={userStats} push={pushStats} posts={contents} sources={sources} ready={!!stats} partial={!!error} />
       <MonitorStrip contents={contents} active={stats?.activeSources} />
       {Boolean(stats?.hiddenPosts || stats?.hiddenGames) &&
         <div className="ops ops-line ops-archive">

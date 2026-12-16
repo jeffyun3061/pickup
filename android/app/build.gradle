@@ -70,6 +70,18 @@ def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBu
 def releaseTaskRequested = gradle.startParameter.taskNames.any {
     it.toLowerCase(Locale.ROOT).contains('release')
 }
+def hasFirebaseConfig = file('google-services.json').isFile()
+def firebaseRequired = 'Android release requires android/app/google-services.json. For EAS, configure GOOGLE_SERVICES_JSON as a file.'
+if (hasFirebaseConfig) {
+    apply plugin: 'com.google.gms.google-services'
+} else if (releaseTaskRequested) {
+    throw new GradleException(firebaseRequired)
+} else {
+    // Also cover aggregate and abbreviated tasks such as assemble or bundle.
+    tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+        doFirst { throw new GradleException(firebaseRequired) }
+    }
+}
 
 /**
  * The preferred build flavor of JavaScriptCore (JSC)
@@ -102,7 +114,10 @@ android {
     }
     signingConfigs {
         debug {
-            storeFile file('debug.keystore')
+            // In a clean CI checkout let AGP provision a disposable debug key.
+            if (file('debug.keystore').isFile()) {
+                storeFile file('debug.keystore')
+            }
             storePassword 'android'
             keyAlias 'androiddebugkey'
             keyPassword 'android'

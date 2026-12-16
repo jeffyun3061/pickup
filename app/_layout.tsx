@@ -56,14 +56,16 @@ function RootNavigator() {
   useEffect(() => {
     if (!ready) return;
     let cleanup: (() => void) | undefined;
+    let closed = false;
     setupNotificationNavigation()
       .then((fn) => {
-        cleanup = fn;
+        if (closed) fn();
+        else cleanup = fn;
       })
       .catch(() => {
         /* Expo Go 등 알림 미지원 환경 */
       });
-    return () => cleanup?.();
+    return () => { closed = true; cleanup?.(); };
   }, [ready]);
 
   if (!ready) {
