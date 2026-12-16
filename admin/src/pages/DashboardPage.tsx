@@ -3,11 +3,13 @@ import { needsAttention, officialLink, openReview, openSource } from '../operati
 import { useVisibleRefresh } from '../operations/useVisibleRefresh';
 import { MonitorStrip } from '../operations/MonitorStrip';
 import { PikiDesk } from '../operations/PikiDesk';
+import { timingWarning } from '../operations/readiness';
 import {
   api,
   parseUtc,
   type AuditLog,
   type Content,
+  type Game,
   type IngestSource,
   type PushStats,
   type UserStats,
@@ -16,6 +18,7 @@ import { navigate } from '../router';
 
 type Stats = Partial<{
   games: number;
+  catalog: Game[];
   hiddenGames: number;
   hiddenPosts: number;
   draft: number;
@@ -72,12 +75,14 @@ export function DashboardPage() {
     const failed = [games, news, inquiries, feed, runs, push, users, logs].filter(x => x.status === 'rejected');
     const hidden = new Set(games.status==='fulfilled' ? games.value.filter(g=>g.public_block_reason).map(g=>g.id) : []);
     const isBlocked = (c:Content)=>Boolean(c.public_block_reason || hidden.has(c.game_id));
-    const posts = news.status === 'fulfilled' ? news.value.filter(row=>!isBlocked(row)) : undefined;
+    const posts = news.status === 'fulfilled' && games.status === 'fulfilled'
+      ? news.value.filter(row=>!isBlocked(row)) : undefined;
     const origins = feed.status === 'fulfilled' ? feed.value : undefined;
     setStats({
       games: games.status === 'fulfilled' ? games.value.filter(row=>!row.public_block_reason).length : undefined,
+      catalog: games.status === 'fulfilled' ? games.value.filter(row=>!row.public_block_reason) : undefined,
       hiddenGames: games.status==='fulfilled'?games.value.filter(row=>row.public_block_reason).length:undefined,
-      hiddenPosts: news.status==='fulfilled'?news.value.filter(isBlocked).length:undefined,
+      hiddenPosts: posts && news.status === 'fulfilled' ? news.value.length - posts.length : undefined,
       openInquiries: inquiries.status === 'fulfilled' ? inquiries.value.filter(i => i.status === 'open').length : undefined,
       draft: posts?.filter(c => c.status === 'draft').length,
       reviewed: posts?.filter(c => c.status === 'reviewed').length,
@@ -149,7 +154,9 @@ export function DashboardPage() {
   };
 
   const approve = (item: Content) => {
-    if (needsAttention(item)) { openEditor(item); return; }
+    if (needsAttention(item) || timingWarning(item)) { openEditor(item); return; }
+    if (item.status === 'draft' && item.scheduled_publish_at &&
+      !window.confirm('검수 후 ' + date(item.scheduled_publish_at) + '부터 자동 발행될 수 있습니다. 계속할까요?')) return;
     if (item.status === 'reviewed' && !window.confirm('“' + item.title + '”을 앱에 공개하고 대상 구독자에게 알림을 예약할까요?')) return;
     return act(item.id,
       () => api.patchContent(item.id, { status: item.status === 'draft' ? 'reviewed' : 'published' }),
@@ -211,7 +218,8 @@ export function DashboardPage() {
 
       {error ? <p className="error">{error}</p> : null}
       {notice ? <p className="notice">{notice}</p> : null}
-      <PikiDesk users={userStats} push={pushStats} posts={contents} sources={sources} ready={!!stats} partial={!!error} />
+      <PikiDesk users={userStats} push={pushStats} posts={contents} sources={sources} ready={!!stats} partial={!!error}
+        catalog={stats?.published == null ? undefined : stats.catalog} sourcesKnown={stats?.activeSources != null} />
       <MonitorStrip contents={contents} active={stats?.activeSources} />
       {Boolean(stats?.hiddenPosts || stats?.hiddenGames) &&
         <div className="ops ops-line ops-archive">
@@ -377,6 +385,7 @@ export function DashboardPage() {
                   ) : null}
                   <span>{item.title}</span>
                 </div>
+                {timingWarning(item) && <p className="review-reason">{timingWarning(item)}</p>}
                 {item.needs_review_reason ? (
                   <p className="error summary-note">
                     자동 발행 보류 — {item.needs_review_reason}. 확인 후 직접 발행하세요.
@@ -414,7 +423,7 @@ export function DashboardPage() {
                   disabled={busyId === item.id}
                   onClick={() => void approve(item)}
                 >
-                  {needsAttention(item) ? '문제 확인' : item.status === 'draft' ? '검수 완료' : '발행'}
+                  {timingWarning(item) ? '일정 확인' : needsAttention(item) ? '문제 확인' : item.status === 'draft' ? '검수 완료' : '발행'}
                 </button>
                 <button className="btn ghost sm" type="button" onClick={() => openEditor(item)}>
                   수정 후 업로드

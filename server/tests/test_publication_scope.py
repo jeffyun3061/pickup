@@ -148,3 +148,66 @@ def test_pending_delivery_uses_current_eligibility(scope, change):
     assert result.failed == 1 and result.sent == 0 and not messages
     assert db.query(PushOutbox).one().last_error in {"delivery no longer eligible", "no device token"}
     assert service.dispatch_pending(ignore_schedule=True).processed == 0
+
+
+def test_paused_provider_and_expired_notice_do_not_look_delivered(scope, monkeypatch):
+    from app.config import get_settings
+    from app.models.entities import PushOutbox
+    from app.services.push_service import PushService
+
+    db, _, rows, messages = scope
+    service = PushService(db)
+    assert service.enqueue_content_published(rows[0]) == 1
+    monkeypatch.setattr(get_settings(), "expo_push_enabled", False)
+    assert service.dispatch_pending(ignore_schedule=True).processed == 0
+    assert db.query(PushOutbox).one().attempts == 0
+    monkeypatch.setattr(get_settings(), "expo_push_enabled", True)
+    rows[0].ends_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db.flush()
+    result = service.dispatch_pending(ignore_schedule=True)
+    assert result.sent == 0 and result.failed == 1 and not messages
+
+
+def test_group_overflow_and_retry_are_kept_separate(scope, monkeypatch):
+    from app.models.entities import Content, ContentKind, ContentStatus, PushOutbox
+    from app.services import push_service
+
+    db, _, rows, messages = scope
+    monkeypatch.setattr(push_service, "_MAX_GROUPED_CONTENTS", 2)
+    service = push_service.PushService(db)
+    assert service.enqueue_content_published(rows[0]) == 1
+    for i in range(3):
+        item = Content(id=f"more{i}", game_id="g_live", title=f"추가 {i}",
+                       kind=ContentKind.update, status=ContentStatus.published,
+                       published_at=datetime.now(timezone.utc),
+                       official_url=f"https://publisher.kr/news/more{i}")
+        db.add(item)
+        db.flush()
+        assert service.enqueue_content_published(item) == int(i != 0)
+        if i == 1:
+            for queued in db.query(PushOutbox).all():
+                queued.attempts = 1
+            db.flush()
+    rows[0].ends_at = datetime.now(timezone.utc) - timedelta(days=1)
+    db.flush()
+    result = service.dispatch_pending(ignore_schedule=True)
+    assert result.sent == 3 and not result.failed
+    assert sorted(m["data"]["content_id"] for m in messages) == ["more0", "more1", "more2"]
+    assert all(m["data"]["content_count"] == 1 for m in messages)
+
+
+def test_provider_uses_error_code_before_free_text(monkeypatch):
+    from app.services import expo_push
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": [{"status": "error", "message": "unavailable",
+                              "details": {"error": "DeviceNotRegistered"}}, {"status": "ok"}]}
+
+    monkeypatch.setattr(expo_push.httpx.Client, "post", lambda *args, **kwargs: Response())
+    assert expo_push.send_messages([{}, {}, {}]) == [
+        "DeviceNotRegistered", None, "no ticket returned",
+    ]

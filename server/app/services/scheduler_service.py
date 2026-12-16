@@ -11,9 +11,11 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import httpx
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.domain.content_status import ContentStatusMachine
 from app.domain.publication import publication_block_reason
 from app.domain.source_url import UnsafeSourceUrlError, validate_public_http_url
 from app.models.entities import Content, ContentKind, ContentStatus
@@ -29,6 +31,18 @@ _TIME_BOUND_KINDS = (ContentKind.event, ContentKind.popup, ContentKind.goods)
 
 # 프로세스 단위 데드링크 검사 시각 (일 1회)
 _last_link_check: datetime | None = None
+
+
+def _utc(value: datetime) -> datetime:
+    # SQLite and older stored timestamps may omit the UTC offset.
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _hold_schedule(content: Content, reason: str) -> None:
+    # A held item must go through review again before it can be published.
+    content.scheduled_publish_at = None
+    content.status = ContentStatus(ContentStatusMachine.transition(content.status.value, "draft"))
+    content.needs_review_reason = reason
 
 
 class SchedulerService:
@@ -92,12 +106,32 @@ class SchedulerService:
         admin = AdminService(self.db)
         count = 0
         for content in list(self.db.scalars(stmt)):
-            if publication_block_reason(content.game_id, content.id, content.official_url):
-                continue
-            admin.update_content(
-                content.id, ContentUpdate(status="published"), actor="scheduler"
-            )
-            count += 1
+            try:
+                # Status, audit and outbox changes must roll back together for
+                # this item without losing the cycle's other pending work.
+                with self.db.begin_nested():
+                    if publication_block_reason(content.game_id, content.id, content.official_url):
+                        continue
+                    if (content.kind in _TIME_BOUND_KINDS and content.ends_at is not None
+                            and _utc(content.ends_at) <= _utc(now)):
+                        _hold_schedule(content, "기간이 끝나 예약 발행을 취소했습니다. 일정을 확인하세요.")
+                        continue
+                    admin.update_content(
+                        content.id, ContentUpdate(status="published"), actor="scheduler"
+                    )
+            except HTTPException as exc:
+                if exc.status_code in {400, 422}:
+                    with self.db.begin_nested():
+                        _hold_schedule(content, "예약 발행 검증에 실패했습니다. 원문과 입력값을 확인하세요.")
+                else:
+                    logger.warning("scheduled publish deferred")
+            except Exception:
+                if not self.db.is_active:
+                    raise
+                # Leave the original schedule intact for a later attempt.
+                logger.warning("scheduled publish deferred")
+            else:
+                count += 1
         return count
 
     def check_dead_links(self) -> int:

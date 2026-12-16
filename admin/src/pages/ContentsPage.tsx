@@ -9,6 +9,7 @@ import {
 } from '../api';
 import { ImageUploadInput } from '../components/ImageUploadInput';
 import { needsAttention, officialLink, privateLink, publicLink, takeReviewDraft } from '../operations/transfer';
+import { timingWarning } from '../operations/readiness';
 import './review-workflow.css';
 
 type StatusFilter = 'all' | 'draft' | 'reviewed' | 'published' | 'attention' | 'blocked';
@@ -92,6 +93,7 @@ function normalize(text: string) {
 
 function attentionLabels(item: Content) {
   return [
+    timingWarning(item) && '일정 확인',
     item.link_broken && '링크 오류',
     !item.official_url?.trim() ? '원문 주소 없음' : !publicLink(item.official_url) && '원문 주소 확인',
     item.needs_review_reason?.trim() && '검수 사유',
@@ -315,7 +317,7 @@ export function ContentsPage() {
         return filter === 'blocked';
       }
       const status = item.status ?? 'draft';
-      const attention = needsAttention(item);
+      const attention = needsAttention(item) || Boolean(timingWarning(item));
       counts.all++;
       if (status === 'draft' || status === 'reviewed' || status === 'published') counts[status]++;
       if (attention) counts.attention++;
@@ -403,6 +405,12 @@ export function ContentsPage() {
     if (body.game_id !== editing?.game_id && !availableGames.some(g => g.id === body.game_id)) {
       return setError('공개 가능한 게임을 선택해 주세요.');
     }
+    const schedule = editingReason ? null : optionalDate('scheduled_publish_at');
+    if (schedule && body.ends_at && parseUtc(schedule).getTime() >= parseUtc(body.ends_at).getTime()) {
+      return setError('종료 시각보다 앞선 시각으로 예약하거나 예약을 지워 주세요.');
+    }
+    if (editing && schedule && schedule !== editing.scheduled_publish_at &&
+        parseUtc(schedule).getTime() <= Date.now() && !window.confirm('이미 지난 시각입니다. 검수 완료된 소식은 곧바로 발행될 수 있어요. 계속할까요?')) return;
     if (!body.title) return setError('제목을 입력해 주세요.');
     if (hasPrivateLink(body)) return setError(privateWarning);
     if (body.official_url && !officialLink(body.official_url)) return setError('공식 URL을 확인해 주세요.');
@@ -415,7 +423,7 @@ export function ContentsPage() {
     if (editing && editing.status === 'published' && !window.confirm('발행된 소식입니다. 변경 내용을 앱에 바로 반영할까요?')) return;
     await mutate('저장 중…', async () => {
       const saved = editing
-        ? await api.patchContent(editing.id, { ...body, scheduled_publish_at: editingReason ? null : optionalDate('scheduled_publish_at') })
+        ? await api.patchContent(editing.id, { ...body, scheduled_publish_at: schedule })
         : await api.createContent({ ...body, status: 'draft' });
       updateRow(saved);
       openEditor(null);
@@ -475,6 +483,9 @@ export function ContentsPage() {
       return setError('공개 제외 사유를 해결한 뒤 검수하거나 발행할 수 있습니다.');
     }
     if (status !== 'draft' && item.status !== 'published' && hasPrivateLink(item)) return setError(privateWarning);
+    const warning = timingWarning(item);
+    if (warning && !recall && status !== 'draft' &&
+      !window.confirm(warning + '\n‘' + item.title + '’의 공식 일정과 내용을 다시 확인하셨나요?')) return;
     if (status === 'published' && !window.confirm(`‘${item.title}’ 소식을 발행할까요? 앱에 바로 노출되고 알림이 발송될 수 있습니다.`)) return;
     if (recall && !window.confirm(`‘${item.title}’ 발행을 회수할까요?${reason ? ' 기존 발행 예약도 해제됩니다.' : ''}`)) return;
     if (item.status === 'draft' && status === 'reviewed' && item.scheduled_publish_at
@@ -490,6 +501,7 @@ export function ContentsPage() {
   };
 
   const resummarize = async (item: Content) => {
+    if (item.status === 'published') return setError('발행을 회수한 뒤 다시 요약하세요.');
     if (changed || exclusion(item, byGame.get(item.game_id))) return;
     if (privateLink(item.official_url)) return setError(privateWarning);
     if (writing.current || dirty || !window.confirm('저장된 요약을 AI로 다시 작성할까요? 내용이 교체되고 비용이 발생할 수 있습니다.')) return;
@@ -653,6 +665,7 @@ export function ContentsPage() {
                       {item.published_at ? ` · 발행 ${date(item.published_at)}` : ''}
                     </div>
                     {filter === 'blocked' && <div className="review-reason">{exclusion(item, byGame.get(item.game_id))}</div>}
+                    {timingWarning(item) && <div className="review-reason">{timingWarning(item)}</div>}
                     {item.needs_review_reason && <div className="review-reason">{item.needs_review_reason}</div>}
                     {item.summary_points.length > 0 ? (
                       <div className="muted summary-preview">{item.summary_points[0]}</div>
@@ -844,7 +857,9 @@ export function ContentsPage() {
                         요약 (한 줄에 하나씩 최대 8개)
                         <textarea name="summary" rows={5} defaultValue={(editing?.summary_points ?? draft?.points ?? []).join('\n')} />
                       </label>
-                      {editing && !editingReason && (
+                      {editing && !editingReason && timingWarning(editing) && <div className="review-reason">{timingWarning(editing)}</div>}
+                      {editing?.status === 'published' && !editingReason && <span className="muted">AI로 다시 요약하려면 먼저 발행을 회수하세요.</span>}
+                      {editing && editing.status !== 'published' && !editingReason && (
                         <button className="btn ghost sm" type="button" disabled={!canMutate || !!changed}
                           onClick={() => void resummarize(editing)}>
                           {busy === '요약 중…' ? busy : 'AI 요약 다시 만들기'}

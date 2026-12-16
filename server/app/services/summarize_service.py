@@ -22,13 +22,14 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.domain.publication import publication_block_reason
 from app.services.operations import SummaryCall, capture_usage
-from app.models.entities import Content, ContentKind
+from app.models.entities import Content, ContentKind, ContentStatus
 from app.repositories.ingest_repository import IngestRepository
 
 logger = logging.getLogger(__name__)
 
 _VALID_KINDS = {"update", "event", "popup", "goods"}
 _MAX_INPUT_CHARS = 8000
+SOURCE_CHANGED = "원문 주소가 변경됐습니다. 새 원문을 수집하거나 직접 대조한 뒤 검수하세요."
 
 _SYSTEM_PROMPT = (
     "너는 모바일 게임 공지 요약 편집자다. 주어진 공지 원문을 읽고 JSON으로만 답한다. "
@@ -133,6 +134,10 @@ class SummarizeService:
 
     def summarize(self, content: Content) -> bool:
         """성공 시 summary_points/kind 갱신 + done. 실패 시 failed. 상한 도달 시 pending 유지."""
+        if content.status == ContentStatus.published or (
+            content.needs_review_reason == SOURCE_CHANGED and not (content.raw_text or "").strip()
+        ):
+            return False
         if publication_block_reason(content.game_id, content.id, content.official_url):
             content.summary_status = "none"
             return False
@@ -193,9 +198,11 @@ class SummarizeService:
     def post_ingest(self, content_id: str) -> None:
         """ingest 직후 파이프라인: 요약 → 품질 게이트 → (신뢰 소스면) 자동 발행 + 푸시."""
         from app.domain.content_quality import classify_kind, evaluate_summary
+        from app.repositories.content_repository import ContentRepository
 
-        content = self.db.get(Content, content_id)
-        if content is None or content.status.value != "draft":
+        content = ContentRepository(self.db).get_for_update(content_id)
+        # A delayed job must not undo a review hold or an editor's source change.
+        if content is None or content.status != ContentStatus.draft or content.needs_review_reason:
             return
 
         blocked = publication_block_reason(content.game_id, content.id, content.official_url)

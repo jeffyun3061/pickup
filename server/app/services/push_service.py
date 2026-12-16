@@ -4,7 +4,7 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -199,7 +199,11 @@ class PushService:
                 PushOutbox.installation_id == installation_id,
                 PushOutbox.channel == "content_published",
                 PushOutbox.status == PushOutboxStatus.pending,
+                PushOutbox.attempts == 0,
             )
+            .order_by(PushOutbox.created_at, PushOutbox.id)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
         ).all()
         for row in rows:
             try:
@@ -214,8 +218,12 @@ class PushService:
                 old_id = existing.get("content_id")
                 old_ids = [old_id] if isinstance(old_id, str) else []
             ids = [item for item in old_ids if isinstance(item, str)]
-            if content_id not in ids:
-                ids.append(content_id)
+            if content_id in ids:
+                return True
+            if len(ids) >= _MAX_GROUPED_CONTENTS:
+                # Start a new group. Truncating would silently lose this notification.
+                continue
+            ids.append(content_id)
 
             old_titles = existing.get("content_titles")
             if not isinstance(old_titles, list):
@@ -326,12 +334,18 @@ class PushService:
             Content.id.in_(ids), Content.game_id == game_id,
             Content.status == ContentStatus.published, Game.is_active.is_(True),
         )
+        now = datetime.now(timezone.utc)
+        timed = (ContentKind.event, ContentKind.popup, ContentKind.goods)
         if ending:
-            now = datetime.now(timezone.utc)
             stmt = stmt.where(
-                Content.kind.in_((ContentKind.event, ContentKind.popup, ContentKind.goods)),
+                Content.kind.in_(timed),
                 Content.ends_at > now, Content.ends_at <= now + timedelta(hours=24),
             )
+        else:
+            # Quiet hours, an outage or a retry may push delivery past the end.
+            stmt = stmt.where(or_(
+                Content.kind.not_in(timed), Content.ends_at.is_(None), Content.ends_at > now,
+            ))
         allowed = {
             item.id: item for item in self.db.execute(stmt)
             if publication_block_reason(game_id, item.id, item.official_url) is None
@@ -357,8 +371,11 @@ class PushService:
         self, *, limit: int = 100, ignore_schedule: bool = False
     ) -> PushDispatchOut:
         settings = get_settings()
-        pending = self.outbox.list_pending(limit=limit, ignore_schedule=ignore_schedule)
         recheck = publication_scope_enabled()
+        if recheck and not settings.expo_push_enabled:
+            # A paused live provider must not turn unsent rows into accepted tickets.
+            return PushDispatchOut(processed=0, sent=0, failed=0)
+        pending = self.outbox.list_pending(limit=limit, ignore_schedule=ignore_schedule)
         sent = 0
         failed = 0
         for row in pending:

@@ -27,6 +27,7 @@ from app.repositories.inquiry_repository import InquiryRepository
 from app.schemas.common import (
     AnnouncementCreate,
     AnnouncementOut,
+    AuditLogOut,
     ContentCreate,
     ContentFromUrlIn,
     ContentOut,
@@ -37,7 +38,9 @@ from app.schemas.common import (
     InquiryOut,
     LoginIn,
     PushDispatchOut,
+    PushStatsOut,
     TokenOut,
+    UserStatsOut,
 )
 from app.security import create_access_token, verify_password
 from app.services.mappers import (
@@ -310,7 +313,7 @@ class AdminService:
     def update_content(
         self, content_id: str, body: ContentUpdate, *, actor: str = "admin"
     ) -> ContentOut:
-        content = self.contents.get(content_id)
+        content = self.contents.get_for_update(content_id)
         if not content:
             raise HTTPException(status_code=404, detail="Content not found")
 
@@ -320,6 +323,19 @@ class AdminService:
 
         blocked_before = publication_block_reason(content.game_id, content.id, content.official_url)
         body_edited = any(key in data for key in self._BODY_FIELDS)
+        if "official_url" in data:
+            data["official_url"] = (data["official_url"] or "").strip()
+        changed_url = "official_url" in data and data["official_url"] != content.official_url.strip()
+        replace_evidence = changed_url and bool(
+            content.raw_text or content.origin_published_at or content.summarized_at
+            or content.summary_status in {"pending", "done", "failed"}
+            or content.analysis_json not in (None, "", "{}")
+        )
+        if replace_evidence and (
+            body.status == "published"
+            or (content.status == ContentStatus.published and body.status != "reviewed")
+        ):
+            raise HTTPException(status_code=409, detail="발행을 회수하고 새 원문을 검수하세요.")
 
         if "summary_points" in data and data["summary_points"] is not None:
             content.summary_points_json = json.dumps(data.pop("summary_points"), ensure_ascii=False)
@@ -381,6 +397,23 @@ class AdminService:
             required=became_published or content.status == ContentStatus.published,
         )
         _validate_http_url(content.reservation_url, "reservation_url")
+
+        if changed_url:
+            content.link_broken = False
+        if replace_evidence:
+            from app.services.summarize_service import SOURCE_CHANGED
+
+            # Preserve the editor's text, but never present old source facts or
+            # run an approved schedule against a different publication.
+            content.raw_text = None
+            content.analysis_json = "{}"
+            content.origin_published_at = None
+            content.summarized_at = None
+            content.summary_status = "none"
+            content.scheduled_publish_at = None
+            content.needs_review_reason = SOURCE_CHANGED
+            if content.status == ContentStatus.reviewed:
+                content.status = ContentStatus(ContentStatusMachine.transition(content.status.value, "draft"))
 
         if became_published:
             content.scheduled_publish_at = None
@@ -464,15 +497,21 @@ class AdminService:
         return self._summarize_now(content_id)
 
     def _summarize_now(self, content_id: str) -> ContentOut:
-        from app.services.summarize_service import SummarizeService
+        from app.services.summarize_service import SOURCE_CHANGED, SummarizeService
 
-        content = self.contents.get(content_id)
+        content = self.contents.get_for_update(content_id)
         if not content:
             raise HTTPException(status_code=404, detail="Content not found")
+        if content.status == ContentStatus.published:
+            raise HTTPException(status_code=409, detail="발행을 회수한 뒤 다시 요약하세요.")
+        if content.needs_review_reason == SOURCE_CHANGED and not (content.raw_text or "").strip():
+            raise HTTPException(status_code=409, detail=SOURCE_CHANGED)
         reason = publication_block_reason(content.game_id, content.id, content.official_url)
         if reason:
             raise HTTPException(status_code=422, detail=reason)
-        SummarizeService(self.db).summarize(content)
+        if SummarizeService(self.db).summarize(content) and content.status == ContentStatus.reviewed:
+            content.status = ContentStatus(ContentStatusMachine.transition(content.status.value, "draft"))
+            content.scheduled_publish_at = None
         self.contents.save(content)
         loaded = self.contents.get(content_id)
         assert loaded is not None
@@ -528,7 +567,6 @@ class AdminService:
         from sqlalchemy import func as sa_func, select
 
         from app.models.entities import PushOutbox, PushOutboxStatus
-        from app.schemas.common import PushStatsOut
 
         now = datetime.now(timezone.utc)
         pending = PushOutbox.status == PushOutboxStatus.pending
@@ -554,7 +592,7 @@ class AdminService:
     def user_stats(self) -> "UserStatsOut":
         from sqlalchemy import func, select
         from app.models.entities import DeviceToken, Installation, InstallationGame
-        from app.schemas.common import TopGamePick, UserStatsOut
+        from app.schemas.common import TopGamePick
 
         # Count installations once, even if one installation has several linked devices.
         picks = (
@@ -603,8 +641,6 @@ class AdminService:
 
     def list_audit_logs(self, limit: int = 50) -> list["AuditLogOut"]:
         from sqlalchemy import select
-
-        from app.schemas.common import AuditLogOut
 
         stmt = select(AuditLog).order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit)
         return [AuditLogOut.model_validate(row) for row in self.db.scalars(stmt)]

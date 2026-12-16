@@ -63,6 +63,17 @@ class ContentRepository:
         )
         return self.db.scalars(stmt).unique().first()
 
+    def get_for_update(self, content_id: str) -> Content | None:
+        # Refresh an earlier identity-map read after waiting on another publication.
+        # Lock only the content, not the optional eager join to the game table.
+        stmt = (
+            select(Content)
+            .where(Content.id == content_id)
+            .with_for_update(of=Content)
+            .execution_options(populate_existing=True)
+        )
+        return self.db.scalar(stmt)
+
     def filter_existing_idempotency_keys(self, keys: list[str]) -> set[str]:
         if not keys:
             return set()

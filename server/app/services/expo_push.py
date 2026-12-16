@@ -27,7 +27,9 @@ def send_messages(messages: list[dict]) -> list[str | None]:
         res = client.post(EXPO_PUSH_URL, json=messages)
         res.raise_for_status()
         body = res.json()
-    tickets = body.get("data", [])
+    tickets = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(tickets, list):
+        return ["no ticket returned"] * len(messages)
     errors: list[str | None] = []
     for i, _message in enumerate(messages):
         ticket = tickets[i] if i < len(tickets) else None
@@ -36,6 +38,8 @@ def send_messages(messages: list[dict]) -> list[str | None]:
         elif ticket.get("status") == "ok":
             errors.append(None)
         else:
-            detail = ticket.get("message") or str(ticket.get("details") or "unknown error")
-            errors.append(detail)
+            details = ticket.get("details")
+            code = details.get("error") if isinstance(details, dict) else None
+            detail = code or ticket.get("message")
+            errors.append(detail if isinstance(detail, str) and detail else "unknown error")
     return errors

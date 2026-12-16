@@ -15,10 +15,15 @@
 .desk-response{padding:10px 0 8px;font-size:14px;color:#e4e0e8;line-height:1.65}
 .desk-response p{margin:3px 0}
 .desk-piki form input{width:auto;min-width:0;flex:1;padding:8px 10px;font-size:15px}
+.desk-gap-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,248px),1fr));gap:6px;margin:10px 0 4px}
+.desk-piki .desk-gap-list button{display:grid;align-content:start;gap:2px;padding:10px 12px;border:1px solid var(--line-strong);background:#202024;overflow-wrap:anywhere}
+.desk-gap-list span{font-size:12px;line-height:1.5;color:#cdcbd4}
+.desk-gap-list strong{color:#f5f4fa;font-size:14px}
+.desk-gap-list button:hover strong{color:var(--yellow)}
 @media(max-width:600px){
 .desk-piki .desk-piki-intro{grid-template-columns:54px minmax(0,1fr);padding:12px;gap:6px}
 .desk-piki-intro img{width:54px;height:54px;align-self:center;grid-row:span 2}
 .desk-piki-intro span{padding:0}.desk-piki-intro strong{font-size:14px}
 #desk-answer{padding:12px}.desk-piki .desk-actions button,.desk-piki .desk-response button,.desk-piki .desk-piki-fault button,.desk-piki form button{min-height:44px}
-.desk-piki form input{font-size:16px}
+.desk-piki form input{font-size:16px;min-height:44px}
 }
