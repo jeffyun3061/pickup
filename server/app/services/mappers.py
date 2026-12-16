@@ -1,5 +1,7 @@
 import json
 
+from app.domain.publication import publication_block_reason
+
 from pydantic import ValidationError
 
 from app.models.entities import Announcement, Content, Game, Inquiry
@@ -26,6 +28,10 @@ def game_to_out(
     public: bool = False,
 ) -> GameOut:
     return GameOut(
+        public_block_reason=(
+            (publication_block_reason(game.id) if game.is_active else "비활성 게임")
+            if not public else None
+        ),
         id=game.id,
         name=game.name,
         initial=game.initial,
@@ -66,6 +72,11 @@ def content_to_out(content: Content, include_status: bool = False) -> ContentOut
         raw_excerpt = content.raw_text[:1200]
 
     return ContentOut(
+        public_block_reason=(
+            (publication_block_reason(content.game_id, content.id, content.official_url)
+             if content.game and content.game.is_active else "비활성 게임")
+            if include_status else None
+        ),
         id=content.id,
         game_id=content.game_id,
         game_name=content.game.name if content.game else content.game_id,

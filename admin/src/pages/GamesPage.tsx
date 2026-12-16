@@ -1,6 +1,7 @@
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { api, type Game, type ImageRightsStatus } from '../api';
 import { ImageUploadInput } from '../components/ImageUploadInput';
+import './review-workflow.css';
 
 const RIGHTS_LABEL: Record<ImageRightsStatus, string> = {
   unverified: '미확인 — 앱에서 원본 숨김',
@@ -26,6 +27,7 @@ export function GamesPage() {
   const [previewColor, setPreviewColor] = useState('#2A2A2B');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const editor = useRef<HTMLFormElement>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -92,13 +94,19 @@ export function GamesPage() {
   };
 
   const showForm = creating || editing !== null;
+  const blockedCount = games.filter(game => game.public_block_reason).length;
+  useEffect(() => {
+    if (editor.current && window.innerWidth <= 1160) {
+      editor.current.scrollIntoView?.({ block: 'start' });
+    }
+  }, [editing, creating]);
 
   return (
-    <div className="page">
+    <div className="page game-management">
       <div className="page-head">
         <div>
           <h1>게임 관리</h1>
-          <p className="muted">카탈로그에 노출되는 게임을 추가·수정·삭제합니다.</p>
+          <p className="muted">앱 카탈로그와 공개 제외 게임을 관리합니다.</p>
         </div>
         <button
           className="btn"
@@ -116,7 +124,10 @@ export function GamesPage() {
       {error ? <p className="error">{error}</p> : null}
       {notice ? <p className="notice">{notice}</p> : null}
 
-      <div className="split">
+      {blockedCount > 0 && <p className="review-block-note">
+        공개 제외 게임 {blockedCount}개는 앱의 게임 선택과 새 소식 등록 목록에서 숨겨집니다. 기존 소식은 소식 관리의 ‘공개 제외’에서 확인하세요.
+      </p>}
+      <div className={`split game-split${showForm ? ' has-editor' : ''}`}>
         <div className="card list-card">
           <table>
             <thead>
@@ -131,7 +142,7 @@ export function GamesPage() {
               {games.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="muted">
-                    등록된 게임이 없습니다. 오른쪽에서 첫 게임을 추가하세요.
+                    등록된 게임이 없습니다. 새 게임을 추가하세요.
                   </td>
                 </tr>
               ) : null}
@@ -143,14 +154,16 @@ export function GamesPage() {
                         {g.initial || g.name.charAt(0)}
                       </span>
                       {g.name}
+                      {g.public_block_reason && <span className="badge failed">공개 제외</span>}
                     </div>
+                    {g.public_block_reason && <div className="review-reason">{g.public_block_reason}</div>}
                     <div className="muted mono">{g.id}</div>
                     <div className="muted">
                       이미지: {RIGHTS_LABEL[g.image_rights_status ?? 'unverified']}
                     </div>
                   </td>
-                  <td>{g.genre || '—'}</td>
-                  <td>{g.interest_count.toLocaleString()}</td>
+                  <td><span className="game-label">장르 </span>{g.genre || '—'}</td>
+                  <td><span className="game-label">등록 수 </span>{g.interest_count.toLocaleString()}</td>
                   <td className="row-actions">
                     <button
                       className="btn ghost sm"
@@ -174,7 +187,7 @@ export function GamesPage() {
         </div>
 
         {showForm ? (
-          <form key={editing?.id ?? 'new'} className="card editor" onSubmit={onSubmit}>
+          <form key={editing?.id ?? 'new'} ref={editor} className="card editor" onSubmit={onSubmit}>
             <div className="editor-head">
               <strong>{editing ? '게임 수정' : '게임 등록'}</strong>
               <button
@@ -188,6 +201,10 @@ export function GamesPage() {
                 닫기
               </button>
             </div>
+            {editing?.public_block_reason && <div className="review-block-note">
+              <strong>공개 제외</strong>
+              <div>{editing.public_block_reason}</div>
+            </div>}
             <label>
               이름
               <input name="name" required defaultValue={editing?.name ?? ''} placeholder="프로젝트: 섀도우" />

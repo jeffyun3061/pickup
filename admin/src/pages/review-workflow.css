@@ -40,7 +40,30 @@
   font-weight: 700;
 }
 .review-page .review-title:hover, .review-page tr.selected .review-title { color: var(--yellow); }
-.review-page .review-reason { color: var(--danger); margin: 4px 0; font-size: 13px; }
+:is(.review-page, .game-management) .review-reason { color: var(--danger); margin: 4px 0; font-size: 13px; }
+.review-block-note {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 10px 12px;
+  margin: 0 0 12px;
+  border-left: 3px solid var(--danger);
+  background: var(--surface);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.review-block-note strong { color: var(--danger); }
+.review-fields .review-block-note { margin: 0; background: var(--bg); }
+.review-fields .review-fields { width: 100%; }
+.game-management .game-split:not(.has-editor) { grid-template-columns: minmax(0, 1fr); }
+.game-management .game-label { display: none; }
+.game-management .page-head { flex-wrap: wrap; gap: 8px; }
+.game-management :is(.editor, .list-card, label, input, select) { min-width: 0; max-width: 100%; }
+.game-management :is(.editor, td, .page-head) { overflow-wrap: anywhere; }
+.game-management .editor { scroll-margin-top: 14px; }
+.game-management .row-actions { flex-wrap: wrap; }
+.game-management .actions-col { width: 130px; }
 .review-page .review-info { color: var(--yellow); margin: 0; font-size: 13px; }
 .review-page .summary-preview {
   display: -webkit-box;
@@ -110,8 +133,21 @@
 @media (max-width: 1160px) {
   .review-page .review-split.has-editor { grid-template-columns: minmax(0, 1fr); }
   .review-page .review-pane { grid-row: 1; position: static; max-height: none; overflow: visible; }
+  .game-management .game-split { grid-template-columns: minmax(0, 1fr); }
+  .game-management .game-split .editor { position: static; order: -1; }
 }
 @media (max-width: 825px) {
+  .game-management :is(table, tbody, tr, td) { display: block; }
+  .game-management .game-label { display: inline; color: var(--muted); }
+  .game-management thead { display: none; }
+  .game-management .list-card { padding: 0 12px; }
+  .game-management tr { padding: 12px 0; }
+  .game-management tr + tr { border-top: 1px solid var(--line); }
+  .game-management td { padding: 4px; border: 0; white-space: normal; }
+  .game-management td.row-actions { display: flex; justify-content: flex-start; gap: 6px; }
+  .game-management .btn.sm { min-height: 40px; }
+  .game-management .row > label { flex-basis: 100% !important; width: 100% !important; }
+  .game-management .upload-row { flex-wrap: wrap; }
   .review-tools { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
   .review-page .review-tools input { grid-column: 1 / -1; }
   .review-page .list-card { padding: 0 12px; }

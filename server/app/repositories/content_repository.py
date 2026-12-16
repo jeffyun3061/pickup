@@ -1,6 +1,12 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from app.domain.publication import (
+    RESERVED_CONTENT_IDS,
+    RESERVED_GAME_IDS,
+    publication_block_reason,
+    publication_scope_enabled,
+)
 from app.models.entities import Content, ContentStatus, Game
 
 
@@ -26,8 +32,22 @@ class ContentRepository:
         )
         if game_ids:
             stmt = stmt.where(Content.game_id.in_(game_ids))
-        stmt = stmt.limit(max(1, min(limit, 200)))
-        return list(self.db.scalars(stmt).unique().all())
+        limit = max(1, min(limit, 200))
+        if not publication_scope_enabled():
+            return list(self.db.scalars(stmt.limit(limit)).unique().all())
+        stmt = stmt.where(
+            Content.game_id.not_in(RESERVED_GAME_IDS), Content.id.not_in(RESERVED_CONTENT_IDS)
+        )
+        # URL parsing is identical on SQLite and PostgreSQL. Stream bounded batches
+        # until the public page is full, even if newer rows were placeholders.
+        result = []
+        with self.db.scalars(stmt.execution_options(yield_per=min(50, limit))) as rows:
+            for row in rows:
+                if publication_block_reason(row.game_id, row.id, row.official_url) is None:
+                    result.append(row)
+                    if len(result) == limit:
+                        break
+        return result
 
     def list_all(self, status: ContentStatus | None = None) -> list[Content]:
         stmt = select(Content).options(joinedload(Content.game)).order_by(Content.updated_at.desc())

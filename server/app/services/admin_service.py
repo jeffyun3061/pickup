@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.domain.content_status import ContentStatusMachine, InvalidTransitionError
 from app.domain.ids import new_id
+from app.domain.publication import RESERVED_GAME_IDS, publication_block_reason, publication_scope_enabled
 from app.models.entities import (
     Announcement,
     AuditLog,
@@ -211,6 +212,10 @@ class AdminService:
             raise HTTPException(status_code=400, detail="Unknown game_id")
 
         content_id = body.id or new_id("c")
+        if not force_draft and body.status == "published":
+            reason = publication_block_reason(body.game_id, content_id, body.official_url)
+            if reason:
+                raise HTTPException(status_code=422, detail=reason)
         if self.contents.get(content_id):
             raise HTTPException(status_code=409, detail="Content id already exists")
 
@@ -313,6 +318,7 @@ class AdminService:
         if "game_id" in data and data["game_id"] and not self.games.get(data["game_id"]):
             raise HTTPException(status_code=400, detail="Unknown game_id")
 
+        blocked_before = publication_block_reason(content.game_id, content.id, content.official_url)
         body_edited = any(key in data for key in self._BODY_FIELDS)
 
         if "summary_points" in data and data["summary_points"] is not None:
@@ -348,6 +354,14 @@ class AdminService:
                 status_code=400,
                 detail="ends_at must be on or after starts_at",
             )
+
+        reason = publication_block_reason(content.game_id, content.id, content.official_url)
+        if content.status == ContentStatus.published and (reason or blocked_before):
+            raise HTTPException(status_code=422, detail=reason or "발행 회수 후 수정하세요.")
+        if reason and (data.get("scheduled_publish_at") or body.status == "reviewed" and not retracted):
+            raise HTTPException(status_code=422, detail=reason)
+        if blocked_before or reason:
+            content.scheduled_publish_at = None
 
         if body_edited and actor == "admin" and content.source_id:
             content.edited_after_ingest = True
@@ -428,6 +442,9 @@ class AdminService:
         if not self.games.get(body.game_id):
             raise HTTPException(status_code=400, detail="Unknown game_id")
 
+        reason = publication_block_reason(body.game_id, official_url=body.url)
+        if reason:
+            raise HTTPException(status_code=422, detail=reason)
         title, text = extract_page(body.url)
         created = self.create_content(
             ContentCreate(
@@ -452,6 +469,9 @@ class AdminService:
         content = self.contents.get(content_id)
         if not content:
             raise HTTPException(status_code=404, detail="Content not found")
+        reason = publication_block_reason(content.game_id, content.id, content.official_url)
+        if reason:
+            raise HTTPException(status_code=422, detail=reason)
         SummarizeService(self.db).summarize(content)
         self.contents.save(content)
         loaded = self.contents.get(content_id)
@@ -510,71 +530,75 @@ class AdminService:
         from app.models.entities import PushOutbox, PushOutboxStatus
         from app.schemas.common import PushStatsOut
 
-        def count(status: PushOutboxStatus) -> int:
-            stmt = select(sa_func.count()).select_from(PushOutbox).where(PushOutbox.status == status)
-            return int(self.db.scalar(stmt) or 0)
-
-        last_sent_at = self.db.scalar(
-            select(sa_func.max(PushOutbox.created_at)).where(
-                PushOutbox.status == PushOutboxStatus.sent
-            )
-        )
+        now = datetime.now(timezone.utc)
+        pending = PushOutbox.status == PushOutboxStatus.pending
+        sent = PushOutbox.status == PushOutboxStatus.sent
+        failed = PushOutbox.status == PushOutboxStatus.failed
+        waiting = pending & (PushOutbox.available_at > now)
+        paused = failed & (PushOutbox.last_error == "delivery no longer eligible")
+        count = sa_func.count
+        data = self.db.execute(select(
+            count().filter(pending), count().filter(sent), count().filter(failed),
+            count().filter(waiting), count().filter(paused),
+            sa_func.max(PushOutbox.created_at).filter(sent),
+            sa_func.min(PushOutbox.available_at).filter(waiting),
+            sa_func.min(PushOutbox.available_at).filter(pending & ~waiting),
+        )).one()
         return PushStatsOut(
-            pending=count(PushOutboxStatus.pending),
-            sent=count(PushOutboxStatus.sent),
-            failed=count(PushOutboxStatus.failed),
-            last_sent_at=last_sent_at,
+            pending=data[0], sent=data[1], failed=data[2], scheduled=data[3], excluded=data[4],
+            last_sent_at=data[5], next_scheduled_at=data[6], oldest_due_at=data[7],
+            provider_enabled=get_settings().expo_push_enabled,
+            scheduler_enabled=get_settings().scheduler_enabled,
         )
 
     def user_stats(self) -> "UserStatsOut":
         from sqlalchemy import func, select
-
         from app.models.entities import DeviceToken, Installation, InstallationGame
         from app.schemas.common import TopGamePick, UserStatsOut
 
-        installations = list(
-            self.db.scalars(select(Installation).where(Installation.revoked_at.is_(None)))
+        # Count installations once, even if one installation has several linked devices.
+        picks = (
+            select(InstallationGame.installation_id, InstallationGame.game_id)
+            .join(Game, Game.id == InstallationGame.game_id)
+            .where(Game.is_active.is_(True))
         )
-        token_owner_ids = set(self.db.scalars(select(DeviceToken.installation_id)))
-
-        news = ending = notices = 0
-        for item in installations:
-            if item.notify_selected_game_news:
-                news += 1
-            if item.notify_event_ending:
-                ending += 1
-            if item.notify_service_notices:
-                notices += 1
+        if publication_scope_enabled():
+            picks = picks.where(Game.id.not_in(RESERVED_GAME_IDS))
+        picks = picks.subquery()
+        chosen = select(picks.c.installation_id).where(
+            picks.c.installation_id == Installation.id
+        ).exists()
+        device = select(DeviceToken.id).where(DeviceToken.installation_id == Installation.id)
+        has_token = device.exists()
+        expo = device.where(
+            DeviceToken.token.startswith("ExponentPushToken[") |
+            DeviceToken.token.startswith("ExpoPushToken[")
+        ).exists()
+        subscribed = Installation.notify_selected_game_news.is_(True)
+        count = func.count
+        stats = self.db.execute(select(
+            count(), count().filter(has_token), count().filter(subscribed),
+            count().filter(Installation.notify_event_ending),
+            count().filter(Installation.notify_service_notices),
+            count().filter(subscribed & chosen), count().filter(subscribed & chosen & expo),
+        ).select_from(Installation).where(Installation.revoked_at.is_(None))).one()
+        popularity = count(func.distinct(picks.c.installation_id))
         pick_rows = self.db.execute(
-            select(
-                InstallationGame.game_id,
-                func.count(func.distinct(InstallationGame.installation_id)).label("pick_count"),
-            )
-            .join(Installation, Installation.id == InstallationGame.installation_id)
+            select(Game.id, Game.name, popularity)
+            .join(picks, picks.c.game_id == Game.id)
+            .join(Installation, Installation.id == picks.c.installation_id)
             .where(Installation.revoked_at.is_(None))
-            .group_by(InstallationGame.game_id)
-            .order_by(func.count(func.distinct(InstallationGame.installation_id)).desc())
+            .group_by(Game.id, Game.name)
+            .order_by(popularity.desc(), Game.name, Game.id)
             .limit(5)
-        ).all()
-        top_games = []
-        for game_id, count in pick_rows:
-            game = self.games.get(game_id)
-            top_games.append(
-                TopGamePick(
-                    game_id=game_id,
-                    game_name=game.name if game else game_id,
-                    pick_count=count,
-                )
-            )
+        )
         return UserStatsOut(
-            installations=len(installations),
-            with_device_token=len(
-                [i for i in installations if i.id in token_owner_ids]
-            ),
-            notify_selected_game_news=news,
-            notify_event_ending=ending,
-            notify_service_notices=notices,
-            top_games=top_games,
+            installations=stats[0], with_device_token=stats[1],
+            notify_selected_game_news=stats[2], notify_event_ending=stats[3],
+            notify_service_notices=stats[4], news_with_selection=stats[5],
+            news_with_expo_token=stats[6],
+            top_games=[TopGamePick(game_id=gid, game_name=name, pick_count=total)
+                       for gid, name, total in pick_rows],
         )
 
     def list_audit_logs(self, limit: int = 50) -> list["AuditLogOut"]:

@@ -5,10 +5,12 @@ import { chooseReport, clearReport, currentReport, fileSize, kst, ms, parseRepor
 import { openItem, openReview, openSource } from './transfer';
 import { clearTraffic, useTraffic } from './traffic';
 import { LocalReview } from './LocalReview';
+import { ServiceMetrics } from './ServiceMetrics';
+import type { OperationStats } from '../api';
 
 export type LiveData = { contents: Content[]; games: Game[]; runs: IngestRun[]; sources: IngestSource[]; linked: boolean };
 const initial: LiveData = {contents: [], games: [], runs: [], sources: [], linked: false};
-const tabs = ['PC 수집', 'AI 검수', '서버 수집', '관리자 통신'] as const;
+const tabs = ['PC 수집', 'AI 검수', '서버 수집', '관리자 통신', '서버 통신'] as const;
 
 function actionFor(resource: string) {
   if (resource === 'contents') return () => navigate('contents');
@@ -88,7 +90,7 @@ function ServerRuns({live}: {live: LiveData}) {
       </div>;
     })}
     <h2>서버 AI 요약</h2>
-    <p>완료 {live.contents.filter(row=>row.summary_status==='done').length}건 · 대기 {live.contents.filter(row=>row.summary_status==='pending').length}건 · 실패 {failedAI.length}건 · 서버 토큰은 미기록</p>
+    <p>완료 {live.contents.filter(row=>row.summary_status==='done').length}건 · 대기 {live.contents.filter(row=>row.summary_status==='pending').length}건 · 실패 {failedAI.length}건 · 모델 사용량은 서버 통신에서 확인하세요</p>
     {failedAI.map(item=><div key={item.id} className="ops-entry ops-line">
       <strong>{item.game_name} · {item.title}</strong>
       <button className="btn sm" onClick={()=>openItem(item)}>요약 수정</button>
@@ -100,6 +102,7 @@ export function OperationsPage() {
   const [tab,setTab] = useState<number>(()=>currentReport() ? 0 : 3);
   const [report,setReport] = useState(currentReport);
   const [live,setLive] = useState(initial);
+  const [metrics,setMetrics] = useState<OperationStats|null>(null);
   const [warning,setWarning] = useState('');
   const [fileError,setFileError] = useState('');
   const [busy,setBusy] = useState(false);
@@ -114,9 +117,10 @@ export function OperationsPage() {
     loader.current = true;
     setBusy(true);
     try {
-      const [g,c,s,r] = await Promise.allSettled([api.games(), api.contents(), api.ingestSources(), api.ingestRuns(50)]);
+      const [g,c,s,r,m] = await Promise.allSettled([api.games(), api.contents(), api.ingestSources(), api.ingestRuns(50),api.operations()]);
+      setMetrics(m.status==='fulfilled'?m.value:null);
       const available = g.status==='fulfilled' && c.status==='fulfilled';
-      setLive({ games:g.status==='fulfilled' ? g.value : [],contents:c.status==='fulfilled'?c.value:[],
+      setLive({ games:g.status==='fulfilled' ? g.value.filter(x=>!x.public_block_reason) : [],contents:c.status==='fulfilled'?c.value.filter(x=>!x.public_block_reason):[],
         sources:s.status==='fulfilled'?s.value:[],runs:r.status==='fulfilled'?r.value:[], linked:available });
       setWarning(available && s.status==='fulfilled' && r.status==='fulfilled' ? '' :
         '서버의 일부 목록을 읽지 못했습니다. 빈 목록으로 표시되는 항목은 관리자 통신을 확인하고 새로고침하세요.');
@@ -167,12 +171,14 @@ export function OperationsPage() {
           report ? '신규 '+report.calls+'건' : '파일 필요',
           live.runs.filter(r=>r.status==='failed').length+'건 실패',
           data.length ? ms(slowApi) : '기록 없음',
+          metrics ? metrics.requests.reduce((n,r)=>n+r.errors,0)+'건 오류' : busy?'조회 중':'조회 불가',
         ][i]}</strong>
         <small>{[
           slow ? '최장 · '+stageName(slow.stage) : '단계별 시간과 실패',
           report ? '재사용 '+report.reused+'건 · 주의 '+report.warnings+'건' : '요약과 토큰',
           '최근 '+live.runs.length+'회 기준',
           '최근 '+data.length+'건 중 최장',
+          metrics ? '요청 '+metrics.requests.reduce((n,r)=>n+r.count,0)+'건 · AI '+metrics.ai.length+'건' : '앱 통신과 서버 AI',
         ][i]}</small>
       </button>)}
     </div>
@@ -188,6 +194,7 @@ export function OperationsPage() {
       </>}
       {tab===2 && <ServerRuns live={live}/>}
       {tab===3 && <Traffic/>}
+      {tab===4 && <ServiceMetrics stats={metrics}/>}
     </section>
   </div>;
 }

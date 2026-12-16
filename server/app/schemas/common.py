@@ -12,6 +12,7 @@ SummaryPoints = Annotated[list[SummaryPoint], Field(max_length=8)]
 
 
 class GameOut(BaseModel):
+    public_block_reason: str | None = None
     model_config = ConfigDict(from_attributes=True)
 
     id: str
@@ -40,6 +41,7 @@ class ContentAnalysisOut(BaseModel):
 
 
 class ContentOut(BaseModel):
+    public_block_reason: str | None = None
     model_config = ConfigDict(from_attributes=True)
 
     id: str
@@ -398,6 +400,12 @@ class PushDispatchOut(BaseModel):
 
 
 class PushStatsOut(BaseModel):
+    scheduled: int = 0
+    excluded: int = 0
+    next_scheduled_at: datetime | None = None
+    oldest_due_at: datetime | None = None
+    provider_enabled: bool = False
+    scheduler_enabled: bool = False
     pending: int
     sent: int
     failed: int
@@ -411,6 +419,8 @@ class TopGamePick(BaseModel):
 
 
 class UserStatsOut(BaseModel):
+    news_with_selection: int = 0
+    news_with_expo_token: int = 0
     installations: int
     with_device_token: int
     notify_selected_game_news: int

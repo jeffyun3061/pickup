@@ -14,6 +14,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.domain.publication import publication_block_reason
 from app.domain.source_url import UnsafeSourceUrlError, validate_public_http_url
 from app.models.entities import Content, ContentKind, ContentStatus
 
@@ -72,6 +73,8 @@ class SchedulerService:
         push = PushService(self.db)
         total = 0
         for content in self.db.scalars(stmt):
+            if publication_block_reason(content.game_id, content.id, content.official_url):
+                continue
             total += push.enqueue_event_ending(content)
             content.event_reminder_sent_at = now
         return total
@@ -81,16 +84,18 @@ class SchedulerService:
         from app.schemas.common import ContentUpdate
         from app.services.admin_service import AdminService
 
-        stmt = select(Content.id).where(
+        stmt = select(Content).where(
             Content.status == ContentStatus.reviewed,
             Content.scheduled_publish_at.is_not(None),
             Content.scheduled_publish_at <= now,
-        )
+        ).with_for_update(skip_locked=True)
         admin = AdminService(self.db)
         count = 0
-        for content_id in list(self.db.scalars(stmt)):
+        for content in list(self.db.scalars(stmt)):
+            if publication_block_reason(content.game_id, content.id, content.official_url):
+                continue
             admin.update_content(
-                content_id, ContentUpdate(status="published"), actor="scheduler"
+                content.id, ContentUpdate(status="published"), actor="scheduler"
             )
             count += 1
         return count
@@ -104,14 +109,19 @@ class SchedulerService:
                 Content.official_url != "",
                 Content.link_broken.is_(False),
             )
-            .order_by(Content.published_at.desc())
-            .limit(_LINK_CHECK_BATCH)
+            .order_by(Content.published_at.desc(), Content.id)
+            .execution_options(yield_per=_LINK_CHECK_BATCH)
         )
-        broken = 0
+        broken = checked = 0
         # 원문 URL은 관리자/수집 데이터가 섞이는 경계다. 매번 공개 IP로
         # 재검증하고, redirect를 따라가 내부 주소로 우회 요청하지 않는다.
         with httpx.Client(timeout=httpx.Timeout(8.0), follow_redirects=False) as client:
             for content in self.db.scalars(stmt):
+                if checked >= _LINK_CHECK_BATCH:
+                    break
+                if publication_block_reason(content.game_id, content.id, content.official_url):
+                    continue
+                checked += 1
                 try:
                     validate_public_http_url(content.official_url)
                     res = client.head(content.official_url)

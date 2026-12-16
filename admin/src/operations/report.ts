@@ -24,6 +24,15 @@ const stages = new Map(Object.entries({
   edition_sources: '지역별 공지', hoyo: '호요버스', stardive: '공식 소식', ocr: '이미지 판독',
 }));
 const labels = new Map(Object.entries({
+  BOARD_SKIPPED_AFTER_ROBOTS:'출처의 수집 허용 범위를 확인하지 못해 생략',
+  BOARD_SKIPPED_AFTER_BACKOFF:'출처가 요청을 제한해 나머지 조회 생략',
+  BOARD_SKIPPED_AFTER_TIMEOUT:'단계 제한 시간이 끝나 남은 조회 생략',
+  NEXON_DETAIL_RECOVERED:'일시 오류 후 원문 재조회 성공',
+  OFFICIAL_BOARD_REQUIRED:'운영자 전용 공지 게시판 여부 미확인',
+  SOURCE_ARTICLE_NOT_FOUND:'목록에 있던 글을 찾지 못함 · 삭제·이동 확인',
+  SOURCE_DETAIL_BEFORE_LIST_EDIT:'목록 수정 시각보다 이전 원문 · 다음 회차에 재확인',
+  PUBLIC_API_MAPPING_REQUIRED:'공식 게시판 글 번호·순서 확인 필요',
+  NEXON_GAP_LIMIT:'누락 원문 100건 초과', COLLECTION_ERROR:'수집 오류 · 세부 사유 미기록',
   pointNumbersOrDates: '요약 숫자·날짜 대조', titleNumbersOrDates: '제목 숫자·날짜 대조',
   summaryGrounding: '근거 대조', summaryRepetition: '반복 문장', eventDates: '일정 대조',
   ConnectError: '원문 서버 연결 실패', ConnectTimeout: '연결 시간 초과', ReadTimeout: '응답 시간 초과',
@@ -47,8 +56,8 @@ const validTime = (s: unknown) => typeof s === 'string' && Number.isFinite(Date.
 function check(ok: unknown): asserts ok { if (!ok) throw new Error('INVALID_REPORT'); }
 export const stageName = (key: string) => stages.get(key) ?? key;
 export const reason = (key: string) => labels.get(key) ?? key;
-export const fault = (code: string) => /Error$|Timeout$|^HTTP_[45]|FAIL|TIMEOUT|UNAVAILABLE|BLOCKED|RESTRICTED|LIMIT|NO_SNAPSHOT|INVALID|ERROR/.test(code);
-export const ms = (n?: number) => n == null ? '미기록' : n < 1000 ? n + 'ms' : n < 60000
+export const fault = (code: string) => /Error$|Timeout$|^HTTP_[45]|FAIL|TIMEOUT|UNAVAILABLE|BLOCKED|RESTRICTED|LIMIT|NO_SNAPSHOT|INVALID|ERROR|SKIPPED|BEFORE_LIST_EDIT|ARTICLE_NOT_FOUND|REQUIRED/.test(code);
+export const ms = (n?: number) => n == null ? '미기록' : n < 1000 ? n + 'ms' : n < 90000
   ? (n / 1000).toFixed(1) + '초' : Math.floor(n / 60000) + '분 ' + Math.floor((n % 60000) / 1000) + '초';
 const clock = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit',
   hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' });

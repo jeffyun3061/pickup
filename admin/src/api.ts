@@ -107,6 +107,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export type Game = {
+  public_block_reason?: string | null;
   id: string;
   name: string;
   initial: string;
@@ -122,6 +123,7 @@ export type Game = {
 export type ImageRightsStatus = 'unverified' | 'official' | 'licensed' | 'original';
 
 export type Content = {
+  public_block_reason?: string | null;
   id: string;
   game_id: string;
   game_name: string;
@@ -188,7 +190,16 @@ export type IngestSource = {
   promote_suggested: boolean;
 };
 
+export type OperationStats = {
+  since: string; model: string; configured: boolean; limit: number;
+  requests: Array<{group:string; method:string; count:number; errors:number; max_ms:number;
+    p95_ms:number; status_counts:Record<string,number>; last_at:string}>;
+  ai: Array<{at:string;result:string;ms:number;status:number|null;input_tokens:number|null;output_tokens:number|null}>;
+};
+
 export type PushStats = {
+  scheduled?:number; excluded?:number; oldest_due_at?:string|null; next_scheduled_at?:string|null;
+  provider_enabled?:boolean; scheduler_enabled?:boolean;
   pending: number;
   sent: number;
   failed: number;
@@ -196,6 +207,8 @@ export type PushStats = {
 };
 
 export type UserStats = {
+  news_with_selection?:number;
+  news_with_expo_token?:number;
   installations: number;
   with_device_token: number;
   notify_selected_game_news: number;
@@ -319,7 +332,8 @@ export const api = {
       body: form,
     });
   },
-  pushStats: () => request<PushStats>('/api/v1/admin/push/stats'),
+  operations: () => request<OperationStats>('/api/v1/admin/operations'),
+  pushStats: () => request<PushStats>('/api/v1/admin/push/stats?diagnostics=true'),
   userStats: () => request<UserStats>('/api/v1/admin/stats/users'),
   auditLogs: (limit = 50) => request<AuditLog[]>(`/api/v1/admin/audit-logs?limit=${limit}`),
 };

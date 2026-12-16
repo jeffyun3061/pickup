@@ -11,7 +11,7 @@ import { ImageUploadInput } from '../components/ImageUploadInput';
 import { needsAttention, officialLink, privateLink, publicLink, takeReviewDraft } from '../operations/transfer';
 import './review-workflow.css';
 
-type StatusFilter = 'all' | 'draft' | 'reviewed' | 'published' | 'attention';
+type StatusFilter = 'all' | 'draft' | 'reviewed' | 'published' | 'attention' | 'blocked';
 type Draft = NonNullable<ReturnType<typeof takeReviewDraft>>;
 type Editor = { mode: 'edit'; item: Content } | { mode: 'new'; draft?: Draft } | { mode: 'url' };
 
@@ -99,6 +99,10 @@ function attentionLabels(item: Content) {
   ].filter(Boolean);
 }
 
+function exclusion(item: Content, game?: Game) {
+  return item.public_block_reason || game?.public_block_reason || '';
+}
+
 export function ContentsPage() {
   const [games, setGames] = useState<Game[]>([]);
   const [contents, setContents] = useState<Content[]>([]);
@@ -121,6 +125,7 @@ export function ContentsPage() {
   const [notice, setNotice] = useState('');
   const pendingDraft = useRef<Draft | null>(null);
   const pendingId = useRef('');
+  const pendingGame = useRef('');
   const writing = useRef(false);
   const request = useRef(0);
   const fetching = useRef(false);
@@ -128,6 +133,11 @@ export function ContentsPage() {
   const lastButton = useRef<HTMLElement | null>(null);
   const flashTimer = useRef<number | undefined>(undefined);
   const [formKey, setFormKey] = useState(0);
+  const byGame = useMemo(() => new Map(games.map(game => [game.id, game])), [games]);
+  const availableGames = useMemo(() => games.filter(game => !game.public_block_reason), [games]);
+  const defaultGame = availableGames.some(game => game.id === gameFilter) ? gameFilter : '';
+  const editingReason = editing && exclusion(editing, byGame.get(editing.game_id));
+  const mustRecall = !!editingReason && editing?.status === 'published';
 
   const flash = useCallback((msg: string) => {
     window.clearTimeout(flashTimer.current);
@@ -162,10 +172,20 @@ export function ContentsPage() {
       setLoadError('');
       const incoming = pendingDraft.current;
       const targetId = pendingId.current;
+      const targetGame = pendingGame.current;
       pendingDraft.current = null;
       pendingId.current = '';
+      pendingGame.current = '';
+      if (targetGame && g.some(game => game.id === targetGame && game.public_block_reason)) {
+        setFilter('blocked');
+      }
+      const openExisting = (item: Content) => {
+        if (exclusion(item, g.find(game => game.id === item.game_id))) setFilter('blocked');
+        openEditor({ mode: 'edit', item });
+      };
       if (incoming) {
-        if (!g.some(game => game.id === incoming.gameId)) {
+        const game = g.find(game => game.id === incoming.gameId);
+        if (!game) {
           setGameFilter('all');
           setError('등록된 게임과 일치하지 않아 초안을 열지 않았습니다.');
           return;
@@ -176,14 +196,16 @@ export function ContentsPage() {
         }
         const existing = existingSource(c, incoming.gameId, incoming.url, incoming);
         if (existing) {
-          openEditor({ mode: 'edit', item: existing });
+          openExisting(existing);
           flash('같은 원문이 이미 등록돼 있어 기존 소식을 열었습니다.');
+        } else if (game.public_block_reason) {
+          setError('공개 제외 게임에는 초안을 추가할 수 없습니다. ' + game.public_block_reason);
         } else {
           openEditor({ mode: 'new', draft: incoming });
         }
       } else if (targetId) {
         const target = c.find(item => item.id === targetId);
-        if (target) openEditor({ mode: 'edit', item: target });
+        if (target) openExisting(target);
         else setError('선택한 소식을 찾지 못했습니다. 목록을 확인해 주세요.');
       }
       return true;
@@ -204,8 +226,11 @@ export function ContentsPage() {
     const fromDashboard = sessionStorage.getItem('piky.admin.reviewFilter');
     sessionStorage.removeItem('piky.admin.reviewFilter');
     if (fromDashboard === 'draft' || fromDashboard === 'reviewed'
-      || fromDashboard === 'published' || fromDashboard === 'attention') setFilter(fromDashboard);
-    else if (fromDashboard?.startsWith('game:') && fromDashboard.length > 5) setGameFilter(fromDashboard.slice(5));
+      || fromDashboard === 'published' || fromDashboard === 'attention' || fromDashboard === 'blocked') setFilter(fromDashboard);
+    else if (fromDashboard?.startsWith('game:') && fromDashboard.length > 5) {
+      pendingGame.current = fromDashboard.slice(5);
+      setGameFilter(pendingGame.current);
+    }
     void refresh();
     const timer = window.setInterval(() => {
       if (!document.hidden) void refresh();
@@ -269,18 +294,26 @@ export function ContentsPage() {
       return;
     }
     if (!canLeave()) return;
+    if (next?.mode === 'edit' && exclusion(next.item, byGame.get(next.item.game_id))) setFilter('blocked');
     if (next && document.activeElement instanceof HTMLElement) lastButton.current = document.activeElement;
     openEditor(next);
   }
 
-  const { visible, counts } = useMemo(() => {
+  const { visible, counts, total } = useMemo(() => {
     const term = normalize(query);
-    const counts: Record<StatusFilter, number> = { all: 0, draft: 0, reviewed: 0, published: 0, attention: 0 };
+    let total = 0;
+    const counts: Record<StatusFilter, number> = { all: 0, draft: 0, reviewed: 0, published: 0, attention: 0, blocked: 0 };
     const visible = contents.filter(item => {
+      const reason = exclusion(item, byGame.get(item.game_id));
+      if (Boolean(reason) === (filter === 'blocked')) total++;
       if (gameFilter !== 'all' && item.game_id !== gameFilter) return false;
       if (kindFilter !== 'all' && item.kind !== kindFilter) return false;
-      if (term && ![item.title, item.game_name, item.official_url, item.raw_text_excerpt]
+      if (term && ![item.title, item.game_name, item.official_url, item.raw_text_excerpt, reason]
         .some(value => value && normalize(value).includes(term))) return false;
+      if (reason) {
+        counts.blocked++;
+        return filter === 'blocked';
+      }
       const status = item.status ?? 'draft';
       const attention = needsAttention(item);
       counts.all++;
@@ -288,8 +321,8 @@ export function ContentsPage() {
       if (attention) counts.attention++;
       return filter === 'all' || (filter === 'attention' ? attention : status === filter);
     });
-    return { visible, counts };
-  }, [contents, filter, gameFilter, kindFilter, query]);
+    return { visible, counts, total };
+  }, [byGame, contents, filter, gameFilter, kindFilter, query]);
 
   const updateRow = (item: Content) => setContents(rows => rows.some(row => row.id === item.id)
     ? rows.map(row => row.id === item.id ? item : row) : [item, ...rows]);
@@ -331,7 +364,7 @@ export function ContentsPage() {
   const onSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const form = e.currentTarget;
-    if (writing.current || uncertain || changed) return;
+    if (writing.current || uncertain || changed || mustRecall) return;
     if (form.querySelector('input[type="file"]:disabled')) {
       setError('이미지 업로드가 끝난 뒤 저장해 주세요.');
       return;
@@ -367,6 +400,9 @@ export function ContentsPage() {
       starts_at: optionalDate('starts_at'),
       ends_at: optionalDate('ends_at'),
     };
+    if (body.game_id !== editing?.game_id && !availableGames.some(g => g.id === body.game_id)) {
+      return setError('공개 가능한 게임을 선택해 주세요.');
+    }
     if (!body.title) return setError('제목을 입력해 주세요.');
     if (hasPrivateLink(body)) return setError(privateWarning);
     if (body.official_url && !officialLink(body.official_url)) return setError('공식 URL을 확인해 주세요.');
@@ -379,11 +415,22 @@ export function ContentsPage() {
     if (editing && editing.status === 'published' && !window.confirm('발행된 소식입니다. 변경 내용을 앱에 바로 반영할까요?')) return;
     await mutate('저장 중…', async () => {
       const saved = editing
-        ? await api.patchContent(editing.id, { ...body, scheduled_publish_at: optionalDate('scheduled_publish_at') })
+        ? await api.patchContent(editing.id, { ...body, scheduled_publish_at: editingReason ? null : optionalDate('scheduled_publish_at') })
         : await api.createContent({ ...body, status: 'draft' });
       updateRow(saved);
       openEditor(null);
-      flash(editing ? '소식을 수정했습니다.' : '초안을 저장했습니다. 검수 후 발행하세요.');
+      if (exclusion(saved, byGame.get(saved.game_id))) {
+        clearFilters();
+        setFilter('blocked');
+        flash('저장했지만 공개 제외 상태입니다. 목록에서 사유를 확인하세요.');
+      } else if (editingReason) {
+        clearFilters();
+        setFilter(saved.status === 'reviewed' ? 'reviewed' : 'draft');
+        flash('공개 제외 사유가 해소됐습니다. 예약 없이 저장했습니다. 발행 전에 원문을 확인하세요.');
+      } else {
+        if (filter === 'blocked') clearFilters();
+        flash(editing ? '소식을 수정했습니다.' : '초안을 저장했습니다. 검수 후 발행하세요.');
+      }
     });
   };
 
@@ -393,11 +440,13 @@ export function ContentsPage() {
     const fd = new FormData(e.currentTarget);
     const url = String(fd.get('url')).trim();
     const game_id = String(fd.get('game_id'));
+    if (!availableGames.some(g => g.id === game_id)) return setError('공개 가능한 게임을 선택해 주세요.');
     if (privateLink(url)) return setError(privateWarning);
     if (!officialLink(url)) return setError('공지 URL을 확인해 주세요.');
     const existing = existingSource(contents, game_id, url);
     if (existing) {
       if (window.confirm('이미 등록된 원문입니다. 새로 등록하지 않고 기존 소식을 열까요?')) {
+        if (exclusion(existing, byGame.get(existing.game_id))) setFilter('blocked');
         openEditor({ mode: 'edit', item: existing });
       }
       return;
@@ -411,27 +460,37 @@ export function ContentsPage() {
       const created = await api.createContentFromUrl({ url, game_id, kind: String(fd.get('kind') || 'update') });
       updateRow(created);
       openEditor({ mode: 'edit', item: created });
-      flash('URL에서 초안을 만들었습니다. 요약을 확인해 주세요.');
+      if (exclusion(created, byGame.get(created.game_id))) {
+        setFilter('blocked');
+        flash('가져온 초안의 공개 제외 사유를 확인하세요.');
+      } else flash('URL에서 초안을 만들었습니다. 요약을 확인해 주세요.');
     });
   };
 
   const setStatus = async (item: Content, status: 'reviewed' | 'published' | 'draft') => {
     if (writing.current || dirty) return;
+    const reason = exclusion(item, byGame.get(item.game_id));
+    const recall = item.status === 'published' && status === 'reviewed';
+    if (reason && !recall && !(item.status === 'reviewed' && status === 'draft')) {
+      return setError('공개 제외 사유를 해결한 뒤 검수하거나 발행할 수 있습니다.');
+    }
     if (status !== 'draft' && item.status !== 'published' && hasPrivateLink(item)) return setError(privateWarning);
     if (status === 'published' && !window.confirm(`‘${item.title}’ 소식을 발행할까요? 앱에 바로 노출되고 알림이 발송될 수 있습니다.`)) return;
-    if (item.status === 'published' && !window.confirm(`‘${item.title}’ 발행을 회수할까요?`)) return;
+    if (recall && !window.confirm(`‘${item.title}’ 발행을 회수할까요?${reason ? ' 기존 발행 예약도 해제됩니다.' : ''}`)) return;
     if (item.status === 'draft' && status === 'reviewed' && item.scheduled_publish_at
       && !window.confirm(`예약된 소식입니다. 검수 완료 후 ${date(item.scheduled_publish_at)}부터 자동 발행될 수 있습니다. 계속할까요?`)) return;
     await mutate('상태 변경 중…', async () => {
-      const saved = await api.patchContent(item.id, { status });
+      const saved = await api.patchContent(item.id, reason ? { status, scheduled_publish_at: null } : { status });
       updateRow(saved);
       if (editing?.id === item.id) openEditor({ mode: 'edit', item: saved });
-      flash(status === 'published' ? '발행했습니다. 앱에 바로 노출됩니다.'
+      flash(recall ? '발행을 회수했습니다. 원문과 내용을 확인하세요.'
+        : status === 'published' ? '발행했습니다. 앱에 바로 노출됩니다.'
         : status === 'reviewed' ? '검수 완료로 표시했습니다.' : '초안으로 되돌렸습니다.');
     });
   };
 
   const resummarize = async (item: Content) => {
+    if (changed || exclusion(item, byGame.get(item.game_id))) return;
     if (privateLink(item.official_url)) return setError(privateWarning);
     if (writing.current || dirty || !window.confirm('저장된 요약을 AI로 다시 작성할까요? 내용이 교체되고 비용이 발생할 수 있습니다.')) return;
     await mutate('요약 중…', async () => {
@@ -483,9 +542,9 @@ export function ContentsPage() {
           <p className="muted">게임별 소식을 원문과 대조하고 검수한 뒤 발행하세요.</p>
         </div>
         <div className="row">
-          <button className="btn ghost" type="button" disabled={!loaded || !!busy}
+          <button className="btn ghost" type="button" disabled={!loaded || !availableGames.length || !!busy}
             onClick={() => selectEditor({ mode: 'url' })}>URL로 등록</button>
-          <button className="btn" type="button" disabled={!loaded || !!busy}
+          <button className="btn" type="button" disabled={!loaded || !availableGames.length || !!busy}
             onClick={() => selectEditor({ mode: 'new' })}>+ 새 소식</button>
         </div>
       </div>
@@ -493,6 +552,7 @@ export function ContentsPage() {
         <button className="btn ghost sm" type="button" disabled={!!busy} onClick={() => void refresh()}>다시 시도</button>
       </p>}
       {!editor && feedback}
+      {loaded && !availableGames.length && <p className="muted">새 소식을 등록하려면 먼저 공개 가능한 게임을 등록하세요.</p>}
 
       <div className="chips">
         {(
@@ -502,6 +562,7 @@ export function ContentsPage() {
             ['reviewed', `검수 완료 ${counts.reviewed}`],
             ['published', `발행 ${counts.published}`],
             ['attention', `확인 필요 ${counts.attention}`],
+            ['blocked', `공개 제외 ${counts.blocked}`],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -509,18 +570,25 @@ export function ContentsPage() {
             type="button"
             className={`chip ${filter === id ? 'active' : ''}`}
             aria-pressed={filter === id}
-            onClick={() => setFilter(id)}
+            onClick={() => {
+              if (id !== 'blocked' && byGame.get(gameFilter)?.public_block_reason) setGameFilter('all');
+              setFilter(id);
+            }}
           >
             {label}
           </button>
         ))}
       </div>
+      {filter === 'blocked' && <p className="review-block-note">
+        앱과 기본 검수 목록에서 제외된 소식입니다. 원문과 제외 사유를 확인하세요. 발행된 글은 먼저 회수해야 수정할 수 있습니다.
+      </p>}
       <div className="review-tools">
         <input type="search" aria-label="소식 검색" placeholder="제목, 게임, 원문 내용 또는 URL 검색"
           value={query} onChange={e => setQuery(e.target.value)} />
         <select aria-label="게임 필터" className="chip-select" value={gameFilter} onChange={e => setGameFilter(e.target.value)}>
           <option value="all">모든 게임</option>
-          {games.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+          {(filter === 'blocked' ? games : availableGames).map(g =>
+            <option key={g.id} value={g.id}>{g.name}{g.public_block_reason ? ' (공개 제외)' : ''}</option>)}
         </select>
         <select aria-label="종류 필터" className="chip-select" value={kindFilter} onChange={e => setKindFilter(e.target.value)}>
           <option value="all">모든 종류</option>
@@ -529,8 +597,8 @@ export function ContentsPage() {
         <button className="btn ghost sm" type="button" onClick={clearFilters}>초기화</button>
       </div>
       <div className="review-results muted">
-        <span role="status">{loaded ? `검색 결과 ${visible.length}건 · 전체 ${contents.length}건` : '목록을 불러오는 중…'}</span>
-        {busy ? <span>{busy}</span> : dirty ? <span>변경 내용을 저장한 뒤 검수 또는 발행할 수 있습니다.</span> : null}
+        <span role="status">{loaded ? `검색 결과 ${visible.length}건 · ${filter === 'blocked' ? '공개 제외' : '전체'} ${total}건` : '목록을 불러오는 중…'}</span>
+        {busy ? <span>{busy}</span> : dirty && !editingReason ? <span>변경 내용을 저장한 뒤 검수 또는 발행할 수 있습니다.</span> : null}
       </div>
 
       <div className={`split review-split${editor ? ' has-editor' : ''}`}>
@@ -555,9 +623,10 @@ export function ContentsPage() {
               {visible.map((item) => (
                 <tr key={item.id} className={editing?.id === item.id ? 'selected' : ''}>
                   <td>
-                    <span className={`badge ${item.status ?? 'draft'}`}>
-                      {STATUS_LABEL[item.status ?? 'draft'] ?? item.status}
+                    <span className={`badge ${filter === 'blocked' ? 'failed' : item.status ?? 'draft'}`}>
+                      {filter === 'blocked' ? '공개 제외' : STATUS_LABEL[item.status ?? 'draft'] ?? item.status}
                     </span>
+                    {filter === 'blocked' && <div className="muted">저장 상태 · {STATUS_LABEL[item.status ?? 'draft'] ?? item.status}</div>}
                     {item.summary_status && item.summary_status !== 'none' ? (
                       <div style={{ marginTop: 4 }}>
                         <span className={`badge summary-${item.summary_status}`}>
@@ -573,7 +642,7 @@ export function ContentsPage() {
                       {item.source_id || item.idempotency_key ? (
                         <span className="badge api">자동 수집</span>
                       ) : null}
-                      {item.scheduled_publish_at && item.status !== 'published' ? (
+                      {filter !== 'blocked' && item.scheduled_publish_at && item.status !== 'published' ? (
                         <span className="badge reviewed">예약 {date(item.scheduled_publish_at)}</span>
                       ) : null}
                       {attentionLabels(item).map(label => <span key={String(label)} className="badge failed">{label}</span>)}
@@ -583,6 +652,7 @@ export function ContentsPage() {
                       {item.origin_published_at ? ` · 원문 ${date(item.origin_published_at)}` : ''}
                       {item.published_at ? ` · 발행 ${date(item.published_at)}` : ''}
                     </div>
+                    {filter === 'blocked' && <div className="review-reason">{exclusion(item, byGame.get(item.game_id))}</div>}
                     {item.needs_review_reason && <div className="review-reason">{item.needs_review_reason}</div>}
                     {item.summary_points.length > 0 ? (
                       <div className="muted summary-preview">{item.summary_points[0]}</div>
@@ -594,16 +664,16 @@ export function ContentsPage() {
                     ) : null}
                   </td>
                   <td className="row-actions">
-                    {item.status === 'draft' ? (
+                    {item.status === 'draft' && filter !== 'blocked' ? (
                       <button className="btn ghost sm" type="button" disabled={!canMutate} onClick={() => void setStatus(item, 'reviewed')}>
                         검수 완료
                       </button>
                     ) : null}
                     {item.status === 'reviewed' ? (
                       <>
-                        <button className="btn sm" type="button" disabled={!canMutate} onClick={() => void setStatus(item, 'published')}>
+                        {filter !== 'blocked' && <button className="btn sm" type="button" disabled={!canMutate} onClick={() => void setStatus(item, 'published')}>
                           발행
-                        </button>
+                        </button>}
                         <button className="btn ghost sm" type="button" disabled={!canMutate} onClick={() => void setStatus(item, 'draft')}>
                           반려
                         </button>
@@ -620,7 +690,7 @@ export function ContentsPage() {
                       disabled={!!busy}
                       onClick={() => selectEditor({ mode: 'edit', item })}
                     >
-                      수정
+                      {filter === 'blocked' && item.status === 'published' ? '원문 보기' : '수정'}
                     </button>
                     <button className="btn danger sm" type="button" disabled={!canMutate} onClick={() => void onDelete(item)}>
                       삭제
@@ -650,9 +720,9 @@ export function ContentsPage() {
                   <div className="row">
                     <label style={{ flex: 1 }}>
                       게임
-                      <select name="game_id" required defaultValue={gameFilter === 'all' ? '' : gameFilter}>
+                      <select name="game_id" required defaultValue={defaultGame}>
                         <option value="" disabled>선택</option>
-                        {games.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                        {availableGames.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
                       </select>
                     </label>
                     <label style={{ width: 140 }}>
@@ -684,7 +754,7 @@ export function ContentsPage() {
                   }}>
                   <fieldset disabled={!!busy} className="review-fields">
                     <div className="editor-head">
-                      <strong>{editing ? '소식 수정' : '새 소식 (초안)'}</strong>
+                      <strong>{mustRecall ? '소식 확인' : editing ? '소식 수정' : '새 소식 (초안)'}</strong>
                       <button
                         className="btn ghost sm"
                         type="button"
@@ -694,13 +764,22 @@ export function ContentsPage() {
                       </button>
                     </div>
                     {feedback}
+                    {editing && editingReason && <div className="review-block-note">
+                      <strong>공개 제외</strong>
+                      <div>{editingReason}</div>
+                      {mustRecall ? <>
+                        <div>지금 수정하면 앱에 다시 노출될 수 있습니다. 발행을 회수하고 예약을 해제한 뒤 수정하세요.</div>
+                        <button className="btn ghost sm" type="button" disabled={!canMutate || !!changed}
+                          onClick={() => void setStatus(editing, 'reviewed')}>발행 회수</button>
+                      </> : <div>게임과 공식 원문을 확인해 수정하세요. 저장 시 기존 발행 예약이 해제됩니다.</div>}
+                    </div>}
                     {editing && hasPrivateLink(editing) && <p className="review-reason">
                       인증 정보가 포함된 기존 URL은 숨겼습니다. 저장 전에 공개 주소로 교체하세요.
                     </p>}
                     {draft && <p className="review-info">PC에서 가져온 초안입니다. 게임과 원문을 확인한 뒤 직접 저장하세요.</p>}
                     {editing && (
                       <div className="review-meta">
-                        <span className={`badge ${editing.status ?? 'draft'}`}>{STATUS_LABEL[editing.status ?? 'draft']}</span>
+                        <span className={`badge ${editingReason ? 'draft' : editing.status ?? 'draft'}`}>{STATUS_LABEL[editing.status ?? 'draft']}</span>
                         {dirty && <span className="muted">저장 전 변경 있음</span>}
                         {editing.needs_review_reason && <p className="review-reason">{editing.needs_review_reason}</p>}
                       </div>
@@ -711,128 +790,129 @@ export function ContentsPage() {
                         if (canLeave()) openEditor({ mode: 'edit', item: currentRow });
                       }}>최신본 열기</button>}
                     </div>}
-                    <div className="row">
-                      <label style={{ flex: 1 }}>
-                        게임
-                        <select name="game_id" required defaultValue={editing?.game_id ?? draft?.gameId ?? (gameFilter === 'all' ? '' : gameFilter)}>
-                          <option value="" disabled>
-                            선택
-                          </option>
-                          {games.map((g) => (
-                            <option key={g.id} value={g.id}>
-                              {g.name}
+                    <fieldset className="review-fields" disabled={mustRecall}>
+                      <div className="row">
+                        <label style={{ flex: 1 }}>
+                          게임
+                          <select name="game_id" required defaultValue={editing?.game_id ?? draft?.gameId ?? defaultGame}>
+                            <option value="" disabled>
+                              선택
                             </option>
+                            {editing && !byGame.has(editing.game_id) &&
+                              <option value={editing.game_id}>{editing.game_name} (기존 게임)</option>}
+                            {games.filter(g => !g.public_block_reason || g.id === editing?.game_id).map(g =>
+                              <option key={g.id} value={g.id}>{g.name}{g.public_block_reason ? ' (공개 제외)' : ''}</option>)}
+                          </select>
+                        </label>
+                        <label style={{ width: 140 }}>
+                          종류
+                          <select name="kind" defaultValue={editing?.kind ?? 'update'}>
+                            <option value="update">업데이트</option>
+                            <option value="event">이벤트</option>
+                            <option value="popup">팝업</option>
+                            <option value="goods">굿즈</option>
+                          </select>
+                        </label>
+                      </div>
+                      <label>
+                        제목
+                        <input name="title" required maxLength={240} defaultValue={editing?.title ?? draft?.title ?? ''} />
+                      </label>
+                      <label>
+                        공식 URL
+                        <input name="official_url" type="url" maxLength={500}
+                          value={sourceLink} onChange={e => setSourceLink(e.target.value)} placeholder="https://" />
+                      </label>
+                      {(editing || draft || sourceLink) && (
+                        <section className="review-original" aria-label="원문 대조">
+                          <div className="editor-head">
+                            <strong>원문 대조</strong>
+                            {officialLink(sourceLink) && (
+                              <a href={officialLink(sourceLink)} target="_blank" rel="noopener noreferrer">원문 열기 ↗</a>
+                            )}
+                          </div>
+                          {editing?.origin_published_at && <div className="muted">원문 게시 {date(editing.origin_published_at)}</div>}
+                          {editing?.link_broken && <div className="review-reason">원문 링크 오류가 감지됐습니다.</div>}
+                          <p className="raw-text" tabIndex={editing?.raw_text_excerpt ? 0 : undefined}>
+                            {editing && editing.official_url !== sourceLink
+                              ? '공식 URL을 변경했습니다. 새 링크에서 원문을 확인하세요.'
+                              : editing?.raw_text_excerpt || '저장된 발췌문이 없습니다. 공식 원문에서 내용을 확인하세요.'}
+                          </p>
+                        </section>
+                      )}
+                      <label>
+                        요약 (한 줄에 하나씩 최대 8개)
+                        <textarea name="summary" rows={5} defaultValue={(editing?.summary_points ?? draft?.points ?? []).join('\n')} />
+                      </label>
+                      {editing && !editingReason && (
+                        <button className="btn ghost sm" type="button" disabled={!canMutate || !!changed}
+                          onClick={() => void resummarize(editing)}>
+                          {busy === '요약 중…' ? busy : 'AI 요약 다시 만들기'}
+                        </button>
+                      )}
+                      <label>
+                        이미지 (URL 또는 파일 업로드)
+                        <ImageUploadInput
+                          name="image_url"
+                          defaultValue={privateLink(editing?.image_url) ? '' : editing?.image_url}
+                          onError={setError}
+                        />
+                      </label>
+                      <label>
+                        이미지 출처·허가 근거 URL
+                        <input
+                          name="image_source_url"
+                          type="url"
+                          defaultValue={privateLink(editing?.image_source_url) ? '' : editing?.image_source_url ?? ''}
+                          placeholder="공식 뉴스·미디어킷·라이선스 페이지"
+                        />
+                      </label>
+                      <label>
+                        이미지 사용 권한
+                        <select name="image_rights_status" defaultValue={editing?.image_rights_status ?? 'unverified'}>
+                          {Object.entries(IMAGE_RIGHTS_LABEL).map(([value, label]) => (
+                            <option key={value} value={value}>{label}</option>
                           ))}
                         </select>
                       </label>
-                      <label style={{ width: 140 }}>
-                        종류
-                        <select name="kind" defaultValue={editing?.kind ?? 'update'}>
-                          <option value="update">업데이트</option>
-                          <option value="event">이벤트</option>
-                          <option value="popup">팝업</option>
-                          <option value="goods">굿즈</option>
-                        </select>
-                      </label>
-                    </div>
-                    <label>
-                      제목
-                      <input name="title" required maxLength={240} defaultValue={editing?.title ?? draft?.title ?? ''} />
-                    </label>
-                    <label>
-                      공식 URL
-                      <input name="official_url" type="url" maxLength={500}
-                        value={sourceLink} onChange={e => setSourceLink(e.target.value)} placeholder="https://" />
-                    </label>
-                    {(editing || draft || sourceLink) && (
-                      <section className="review-original" aria-label="원문 대조">
-                        <div className="editor-head">
-                          <strong>원문 대조</strong>
-                          {officialLink(sourceLink) && (
-                            <a href={officialLink(sourceLink)} target="_blank" rel="noopener noreferrer">원문 열기 ↗</a>
-                          )}
-                        </div>
-                        {editing?.origin_published_at && <div className="muted">원문 게시 {date(editing.origin_published_at)}</div>}
-                        {editing?.link_broken && <div className="review-reason">원문 링크 오류가 감지됐습니다.</div>}
-                        <p className="raw-text" tabIndex={editing?.raw_text_excerpt ? 0 : undefined}>
-                          {editing && editing.official_url !== sourceLink
-                            ? '공식 URL을 변경했습니다. 새 링크에서 원문을 확인하세요.'
-                            : editing?.raw_text_excerpt || '저장된 발췌문이 없습니다. 공식 원문에서 내용을 확인하세요.'}
-                        </p>
-                      </section>
-                    )}
-                    <label>
-                      요약 (한 줄에 하나씩 최대 8개)
-                      <textarea name="summary" rows={5} defaultValue={(editing?.summary_points ?? draft?.points ?? []).join('\n')} />
-                    </label>
-                    {editing && (
-                      <button className="btn ghost sm" type="button" disabled={!canMutate || !!changed}
-                        onClick={() => void resummarize(editing)}>
-                        {busy === '요약 중…' ? busy : 'AI 요약 다시 만들기'}
-                      </button>
-                    )}
-                    <label>
-                      이미지 (URL 또는 파일 업로드)
-                      <ImageUploadInput
-                        name="image_url"
-                        defaultValue={privateLink(editing?.image_url) ? '' : editing?.image_url}
-                        onError={setError}
-                      />
-                    </label>
-                    <label>
-                      이미지 출처·허가 근거 URL
-                      <input
-                        name="image_source_url"
-                        type="url"
-                        defaultValue={privateLink(editing?.image_source_url) ? '' : editing?.image_source_url ?? ''}
-                        placeholder="공식 뉴스·미디어킷·라이선스 페이지"
-                      />
-                    </label>
-                    <label>
-                      이미지 사용 권한
-                      <select name="image_rights_status" defaultValue={editing?.image_rights_status ?? 'unverified'}>
-                        {Object.entries(IMAGE_RIGHTS_LABEL).map(([value, label]) => (
-                          <option key={value} value={value}>{label}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <p className="muted">
-                      미확인 이미지는 발행해도 앱에서 숨기고, 게임 관리에서 지정한 자체 제작 테마 이미지로 대체합니다.
-                    </p>
-                    <div className="row">
-                      <label style={{ flex: 1 }}>
-                        시작
-                        <input name="starts_at" type="datetime-local" defaultValue={toLocalInput(editing?.starts_at)} />
-                      </label>
-                      <label style={{ flex: 1 }}>
-                        종료
-                        <input name="ends_at" type="datetime-local" defaultValue={toLocalInput(editing?.ends_at)} />
-                      </label>
-                    </div>
-                    <label>
-                      장소 (팝업·오프라인)
-                      <input name="place" defaultValue={editing?.place ?? ''} />
-                    </label>
-                    <label>
-                      예약 URL
-                      <input name="reservation_url" defaultValue={privateLink(editing?.reservation_url) ? '' : editing?.reservation_url ?? ''} placeholder="https://" />
-                    </label>
-                    {editing ? (
+                      <p className="muted">
+                        미확인 이미지는 발행해도 앱에서 숨기고, 게임 관리에서 지정한 자체 제작 테마 이미지로 대체합니다.
+                      </p>
+                      <div className="row">
+                        <label style={{ flex: 1 }}>
+                          시작
+                          <input name="starts_at" type="datetime-local" defaultValue={toLocalInput(editing?.starts_at)} />
+                        </label>
+                        <label style={{ flex: 1 }}>
+                          종료
+                          <input name="ends_at" type="datetime-local" defaultValue={toLocalInput(editing?.ends_at)} />
+                        </label>
+                      </div>
                       <label>
-                        예약 발행 시각 (검수 완료 상태에서 시각 도달 시 자동 발행)
-                        <input
-                          name="scheduled_publish_at"
-                          type="datetime-local"
-                          defaultValue={toLocalInput(editing?.scheduled_publish_at)}
-                        />
+                        장소 (팝업·오프라인)
+                        <input name="place" defaultValue={editing?.place ?? ''} />
                       </label>
-                    ) : null}
-                    <div className="review-submit">
+                      <label>
+                        예약 URL
+                        <input name="reservation_url" defaultValue={privateLink(editing?.reservation_url) ? '' : editing?.reservation_url ?? ''} placeholder="https://" />
+                      </label>
+                      {editing && !editingReason ? (
+                        <label>
+                          예약 발행 시각 (검수 완료 상태에서 시각 도달 시 자동 발행)
+                          <input
+                            name="scheduled_publish_at"
+                            type="datetime-local"
+                            defaultValue={toLocalInput(editing?.scheduled_publish_at)}
+                          />
+                        </label>
+                      ) : null}
+                    </fieldset>
+                    {!mustRecall && <div className="review-submit">
                       <button className="btn" type="submit" disabled={!!busy || !!changed || uncertain}>
                         {busy || (editing ? '수정 저장' : '초안 저장')}
                       </button>
-                      {editing && <span className="muted">검수와 발행은 목록에서 진행하세요.</span>}
-                    </div>
+                      {editing && <span className="muted">{editingReason ? '저장 후 공개 제외 사유가 남아 있는지 확인하세요.' : '검수와 발행은 목록에서 진행하세요.'}</span>}
+                    </div>}
                   </fieldset>
                 </form>
 
@@ -859,10 +939,10 @@ export function ContentsPage() {
                                 : '규칙 기반 요약 사용'}
                         </span>
                       </li>
-                      <li className={editing.status === 'published' ? 'done' : ''}>
+                      <li className={!editingReason && editing.status === 'published' ? 'done' : ''}>
                         <span>발행·푸시</span>
                         <span className="muted">
-                          {editing.status === 'published' ? date(editing.published_at) : '대기'}
+                          {editingReason ? '공개 제외' : editing.status === 'published' ? date(editing.published_at) : '대기'}
                         </span>
                       </li>
                     </ol>

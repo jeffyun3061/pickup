@@ -201,12 +201,26 @@ def admin_dispatch_push(
     return AdminService(db).dispatch_push(limit=limit, force=force)
 
 
-@router.get("/push/stats", response_model=PushStatsOut)
+@router.get("/operations")
+def admin_operations(_: str = Depends(require_admin)) -> dict:
+    from app.services.operations import snapshot
+
+    return snapshot()
+
+
+@router.get("/push/stats", response_model=PushStatsOut, response_model_exclude_unset=True)
 def admin_push_stats(
+    diagnostics: bool = False,
     _: str = Depends(require_admin),
     db: Session = Depends(db_session),
 ) -> PushStatsOut:
-    return AdminService(db).push_stats()
+    stats = AdminService(db).push_stats()
+    if diagnostics:
+        return stats
+    # Keep the original four-key response for older admin clients.
+    return PushStatsOut(
+        pending=stats.pending, sent=stats.sent, failed=stats.failed, last_sent_at=stats.last_sent_at
+    )
 
 
 @router.get("/stats/users", response_model=UserStatsOut)

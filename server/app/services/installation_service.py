@@ -8,6 +8,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.domain.ids import new_id
+from app.domain.publication import publication_scope_enabled
 from app.models.entities import DeviceToken, Installation, InstallationGame
 from app.repositories.game_repository import GameRepository
 from app.repositories.installation_repository import InstallationRepository
@@ -119,7 +120,7 @@ class InstallationService:
                     )
                 )
         self.repo.save(installation)
-        return self._prefs_out(installation)
+        return self._prefs_out(installation, active_ids)
 
     def get_preferences(self, installation: Installation) -> InstallationPreferencesOut:
         return self._prefs_out(installation)
@@ -139,12 +140,18 @@ class InstallationService:
         installation.revoked_at = datetime.now(timezone.utc)
         self.repo.save(installation)
 
-    def _prefs_out(self, installation: Installation) -> InstallationPreferencesOut:
+    def _prefs_out(
+        self, installation: Installation, active_ids: set[str] | None = None,
+    ) -> InstallationPreferencesOut:
         try:
             raw = json.loads(installation.game_ids_json or "[]")
-            game_ids = [x for x in raw if isinstance(x, str)]
+            game_ids = [x for x in raw if isinstance(x, str)] if isinstance(raw, list) else []
         except json.JSONDecodeError:
             game_ids = []
+        if game_ids and publication_scope_enabled():
+            if active_ids is None:
+                active_ids = GameRepository(self.db).list_active_ids()
+            game_ids = [game_id for game_id in game_ids if game_id in active_ids]
         return InstallationPreferencesOut(
             game_ids=game_ids,
             notifications=NotificationPrefsIn(

@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api import admin, ingest, installations, public
 from app.config import get_settings
+from app.services.operations import record_http
 from app.db import Base, engine
 from app.db_migrate import ensure_schema
 
@@ -94,7 +95,16 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         """브라우저·스토어 심사에서 기대하는 최소 응답 보안 헤더."""
-        response = await call_next(request)
+        start = time.monotonic()
+        path = request.scope.get("path", "")
+        try:
+            response = await call_next(request)
+        except Exception:
+            record_http(path, request.method, 500, start)
+            raise
+        record_http(path, request.method, response.status_code, start)
+        if path.startswith("/api/v1/admin/"):
+            response.headers["Cache-Control"] = "no-store"
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")

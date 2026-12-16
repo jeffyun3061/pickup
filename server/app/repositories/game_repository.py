@@ -1,6 +1,7 @@
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
+from app.domain.publication import RESERVED_GAME_IDS, publication_scope_enabled
 from app.models.entities import Content, Game, Installation, InstallationGame
 
 
@@ -40,6 +41,8 @@ class GameRepository:
             .group_by(*Game.__table__.columns)
             .order_by(count_expr.desc(), Game.name.asc(), Game.id.asc())
         )
+        if publication_scope_enabled():
+            stmt = stmt.where(Game.id.not_in(RESERVED_GAME_IDS))
         return [(game, int(count)) for game, count in self.db.execute(stmt).all()]
 
     def list_all_with_interest_counts(self) -> list[tuple[Game, int]]:
@@ -62,6 +65,8 @@ class GameRepository:
 
     def list_active_ids(self) -> set[str]:
         stmt = select(Game.id).where(Game.is_active.is_(True))
+        if publication_scope_enabled():
+            stmt = stmt.where(Game.id.not_in(RESERVED_GAME_IDS))
         return set(self.db.scalars(stmt).all())
 
     def list_all(self) -> list[Game]:

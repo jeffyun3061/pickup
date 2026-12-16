@@ -15,6 +15,8 @@ import { navigate } from '../router';
 
 type Stats = Partial<{
   games: number;
+  hiddenGames: number;
+  hiddenPosts: number;
   draft: number;
   reviewed: number;
   published: number;
@@ -67,10 +69,14 @@ export function DashboardPage() {
       api.pushStats(), api.userStats(), api.auditLogs(20),
     ]);
     const failed = [games, news, inquiries, feed, runs, push, users, logs].filter(x => x.status === 'rejected');
-    const posts = news.status === 'fulfilled' ? news.value : undefined;
+    const hidden = new Set(games.status==='fulfilled' ? games.value.filter(g=>g.public_block_reason).map(g=>g.id) : []);
+    const isBlocked = (c:Content)=>Boolean(c.public_block_reason || hidden.has(c.game_id));
+    const posts = news.status === 'fulfilled' ? news.value.filter(row=>!isBlocked(row)) : undefined;
     const origins = feed.status === 'fulfilled' ? feed.value : undefined;
     setStats({
-      games: games.status === 'fulfilled' ? games.value.length : undefined,
+      games: games.status === 'fulfilled' ? games.value.filter(row=>!row.public_block_reason).length : undefined,
+      hiddenGames: games.status==='fulfilled'?games.value.filter(row=>row.public_block_reason).length:undefined,
+      hiddenPosts: news.status==='fulfilled'?news.value.filter(isBlocked).length:undefined,
       openInquiries: inquiries.status === 'fulfilled' ? inquiries.value.filter(i => i.status === 'open').length : undefined,
       draft: posts?.filter(c => c.status === 'draft').length,
       reviewed: posts?.filter(c => c.status === 'reviewed').length,
@@ -103,10 +109,11 @@ export function DashboardPage() {
     [contents],
   );
 
-  const dispatchNow = () => window.confirm('예약 시각 전인 알림도 포함해 최대 200건을 지금 보냅니다. 계속할까요?') &&
+  const due = pushStats ? Math.max(0,pushStats.pending-(pushStats.scheduled??0)) : 0;
+  const dispatchNow = () => window.confirm('발송 시간이 된 알림만 최대 200건 처리할까요?') &&
     act('push-dispatch', async () => {
-      const result = await api.dispatchPush(200, true);
-      flash(`푸시 발송 완료 — 성공 ${result.sent}건 · 실패 ${result.failed}건`);
+      const result = await api.dispatchPush(200, false);
+      flash('발송 처리 '+result.processed+'건 · 접수 '+result.sent+'건 · 미접수 '+result.failed+'건');
     }, '');
 
   const queue = useMemo(
@@ -204,6 +211,15 @@ export function DashboardPage() {
       {error ? <p className="error">{error}</p> : null}
       {notice ? <p className="notice">{notice}</p> : null}
       <MonitorStrip contents={contents} active={stats?.activeSources} />
+      {Boolean(stats?.hiddenPosts || stats?.hiddenGames) &&
+        <div className="ops ops-line ops-archive">
+          <span>앱에서 숨긴 자료 · 게임 {stats?.hiddenGames??'—'}개 · 소식 {stats?.hiddenPosts??'—'}건
+            <small> 검수·발행 집계에서 제외했습니다.</small></span>
+          <div className="ops-actions">
+            <button className="btn ghost sm" onClick={()=>navigate('games')}>게임 관리</button>
+            <button className="btn ghost sm" onClick={()=>openReview('blocked')}>공개 제외 보기</button>
+          </div>
+        </div>}
 
       {warnSources.length > 0 || brokenLinks.length > 0 || promoteSources.length > 0 ? (
         <div className="card health-warning">
@@ -294,68 +310,45 @@ export function DashboardPage() {
         <div className="card widget">
           <div className="widget-head">
             <strong>푸시 발송 현황</strong>
-            <button
-              className="btn sm"
-              type="button"
-              disabled={busyId === 'push-dispatch' || (pushStats?.pending ?? 0) === 0}
-              onClick={() => void dispatchNow()}
-            >
-              대기분 지금 발송
-            </button>
+            <button className="btn sm" type="button"
+              disabled={!!busyId || !due || pushStats?.provider_enabled !== true}
+              onClick={()=>void dispatchNow()}>대기분 지금 발송</button>
           </div>
           <div className="widget-metrics">
-            <div>
-              <span className="stat-value warn">{pushStats?.pending ?? '—'}</span>
-              <span className="stat-label">대기</span>
-            </div>
-            <div>
-              <span className="stat-value accent">{pushStats?.sent ?? '—'}</span>
-              <span className="stat-label">발송됨</span>
-            </div>
-            <div>
-              <span className="stat-value warn">{pushStats?.failed ?? '—'}</span>
-              <span className="stat-label">실패</span>
-            </div>
+            <div><span className="stat-value warn">{pushStats?due:'—'}</span><span className="stat-label">발송 대기</span></div>
+            <div><span className="stat-value">{pushStats?.scheduled??'—'}</span><span className="stat-label">예약 대기</span></div>
+            <div><span className="stat-value accent">{pushStats?.sent??'—'}</span><span className="stat-label">{pushStats?.provider_enabled?'Expo 접수':'처리 완료'}</span></div>
+            <div><span className="stat-value warn">{pushStats?pushStats.failed-(pushStats.excluded??0):'—'}</span><span className="stat-label">실패</span></div>
           </div>
-          <p className="muted">
-            {pushStats?.last_sent_at
-              ? `마지막 발송 ${timeAgo(pushStats.last_sent_at)}`
-              : pushStats ? '아직 발송 이력이 없습니다.' : '발송 기록을 불러오지 못했습니다.'}
-            {' '}발행 시 알림을 예약합니다. 밤 11시부터 아침 8시까지는 발송을 미룹니다.
-          </p>
+          {pushStats ? <div className="ops">
+            {pushStats.provider_enabled===false && <p className="ops-warn">실제 푸시 발송이 꺼져 있습니다.</p>}
+            {pushStats.scheduler_enabled===false && <p className="ops-warn">자동 발송이 꺼져 있습니다.</p>}
+            {!!pushStats.excluded && <p>공개 상태·구독 변경 등으로 발송 제외 {pushStats.excluded}건</p>}
+            {pushStats.next_scheduled_at && <p>다음 예약 {date(pushStats.next_scheduled_at)}</p>}
+            {pushStats.oldest_due_at && <p>가장 오래 기다린 알림 · {timeAgo(pushStats.oldest_due_at)}</p>}
+            <p>접수 후에도 기기에서 실제 수신했는지는 확인할 수 없습니다.</p>
+          </div> : <p className="muted">발송 통계를 확인할 수 없습니다.</p>}
         </div>
-
         <div className="card widget">
-          <div className="widget-head">
-            <strong>앱 설치와 알림 등록</strong>
+          <div className="widget-head"><strong>소식 알림 준비 상태</strong>
+            <button className="btn ghost sm" onClick={()=>navigate('operations')}>통신 기록</button>
           </div>
           <div className="widget-metrics">
-            <div>
-              <span className="stat-value">{userStats?.installations ?? '—'}</span>
-              <span className="stat-label">설치</span>
-            </div>
-            <div>
-              <span className="stat-value accent">{userStats?.with_device_token ?? '—'}</span>
-              <span className="stat-label">푸시 기기 등록</span>
-            </div>
-            <div>
-              <span className="stat-value">{userStats?.notify_selected_game_news ?? '—'}</span>
-              <span className="stat-label">소식 알림 허용</span>
-            </div>
+            <div><span className="stat-value">{userStats?.installations??'—'}</span><span className="stat-label">설치</span></div>
+            <div><span className="stat-value">{userStats?.notify_selected_game_news??'—'}</span><span className="stat-label">수신 설정</span></div>
+            <div><span className="stat-value">{userStats?.news_with_selection??'—'}</span><span className="stat-label">게임 선택</span></div>
+            <div><span className="stat-value accent">{userStats?.news_with_expo_token??'—'}</span><span className="stat-label">기기 등록까지</span></div>
           </div>
-          {userStats && userStats.with_device_token===0 && <span className="ops-warn" style={{color:'var(--danger)'}}>
-            알림을 보낼 기기가 없습니다. 앱 알림 권한과 기기 등록을 확인하세요.
-          </span>}
-          {userStats && userStats.top_games.length > 0 ? (
-            <p className="muted">
-              인기 마이픽:{' '}
-              {userStats.top_games
-                .map((g) => `${g.game_name} ${g.pick_count}명`)
-                .join(' · ')}
-            </p>
-          ) : (
-            <p className="muted">{userStats?'아직 선택한 게임이 없습니다.':'설치 통계를 불러오지 못했습니다.'}</p>
-          )}
+          <div className="ops">
+            {userStats ? <>
+              <p>전체 푸시 등록 {userStats.with_device_token}건 · 같은 설치는 한 번만 셉니다.</p>
+              {userStats.news_with_expo_token===0 && <p className="ops-warn">
+                {!userStats.news_with_selection?'게임을 선택하고 소식 알림을 켠 사용자가 없습니다.':
+                 '발송 대상 기기가 없습니다. 앱 설정에서 알림 권한 확인을 누른 뒤 등록 요청을 확인하세요.'}
+              </p>}
+              {!!userStats.top_games.length && <p>관심 게임 · {userStats.top_games.map(g=>g.game_name+' '+g.pick_count).join(' · ')}</p>}
+            </> : <p>설치 통계를 확인할 수 없습니다.</p>}
+          </div>
         </div>
       </div>
 

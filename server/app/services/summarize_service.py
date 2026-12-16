@@ -20,6 +20,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
+from app.domain.publication import publication_block_reason
+from app.services.operations import SummaryCall, capture_usage
 from app.models.entities import Content, ContentKind
 from app.repositories.ingest_repository import IngestRepository
 
@@ -65,7 +67,11 @@ def call_llm(settings: Settings, title: str, text: str) -> dict:
     )
     response.raise_for_status()
     try:
-        content = response.json()["choices"][0]["message"]["content"]
+        envelope = response.json()
+        if not isinstance(envelope, dict):
+            raise SummarizeError("invalid provider response")
+        capture_usage(envelope.get("usage"))
+        content = envelope["choices"][0]["message"]["content"]
         parsed = json.loads(content)
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
         raise SummarizeError("LLM response shape is invalid") from exc
@@ -127,11 +133,14 @@ class SummarizeService:
 
     def summarize(self, content: Content) -> bool:
         """성공 시 summary_points/kind 갱신 + done. 실패 시 failed. 상한 도달 시 pending 유지."""
+        if publication_block_reason(content.game_id, content.id, content.official_url):
+            content.summary_status = "none"
+            return False
         if not self.configured:
             content.summary_status = "none"
             return False
         if self._today_count() >= self.settings.summarize_daily_limit:
-            logger.warning("summarize daily limit reached; content %s left pending", content.id)
+            logger.warning("summarize daily limit reached")
             content.summary_status = "pending"
             return False
 
@@ -139,23 +148,36 @@ class SummarizeService:
         if not source_text:
             source_text = " ".join(self._current_points(content)) or content.title
 
-        try:
-            result = call_llm(self.settings, content.title, source_text)
-            points = [str(p).strip() for p in result.get("summary_points", []) if str(p).strip()]
-            if not points:
-                raise SummarizeError("LLM returned no summary points")
-            content.summary_points_json = json.dumps(points[:3], ensure_ascii=False)
-            analysis = self._normalize_analysis(result)
-            if analysis:
-                content.analysis_json = json.dumps(analysis, ensure_ascii=False)
-            kind = str(result.get("kind", "")).strip()
-            if kind in _VALID_KINDS:
-                content.kind = ContentKind(kind)
-            content.summary_status = "done"
-            content.summarized_at = datetime.now(timezone.utc)
-            return True
-        except (httpx.HTTPError, json.JSONDecodeError, KeyError, SummarizeError) as exc:
-            logger.warning("summarize failed for content %s: %s", content.id, exc)
+        with SummaryCall() as call:
+            try:
+                result = call_llm(self.settings, content.title, source_text)
+                raw = result.get("summary_points") if isinstance(result, dict) else None
+                if not isinstance(raw, list) or not all(isinstance(p, str) for p in raw):
+                    raise SummarizeError("invalid summary points")
+                points = [p.strip() for p in raw if p.strip()]
+                if not points or any(len(p) > 500 for p in points[:3]):
+                    raise SummarizeError("invalid summary length")
+                analysis = self._normalize_analysis(result)
+                kind = str(result.get("kind", "")).strip()
+                content.summary_points_json = json.dumps(points[:3], ensure_ascii=False)
+                if analysis:
+                    content.analysis_json = json.dumps(analysis, ensure_ascii=False)
+                if kind in _VALID_KINDS:
+                    content.kind = ContentKind(kind)
+                content.summary_status = "done"
+                content.summarized_at = datetime.now(timezone.utc)
+                call.outcome = "완료"
+                return True
+            except httpx.HTTPStatusError as exc:
+                call.http_status = exc.response.status_code
+                call.outcome = "오류 응답"
+            except httpx.TimeoutException:
+                call.outcome = "시간 초과"
+            except httpx.HTTPError:
+                call.outcome = "연결 실패"
+            except (ValueError, TypeError, KeyError, SummarizeError):
+                call.outcome = "응답 형식 오류"
+            logger.warning("summary failed (%s)", call.outcome)
             content.summary_status = "failed"
             content.summarized_at = datetime.now(timezone.utc)
             return False
@@ -176,6 +198,12 @@ class SummarizeService:
         if content is None or content.status.value != "draft":
             return
 
+        blocked = publication_block_reason(content.game_id, content.id, content.official_url)
+        if blocked:
+            content.needs_review_reason = blocked
+            content.summary_status = "none"
+            self.db.flush()
+            return
         summarized = self.summarize(content) if content.summary_status == "pending" else False
 
         # LLM 요약이 없으면 제목 키워드로 종류 폴백 분류 (소스 기본값 보정)

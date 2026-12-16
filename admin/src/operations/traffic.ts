@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 const resources = new Map([
   ['contents', '소식'], ['games', '게임'], ['inquiries', '문의'], ['ingest-sources', '수집 소스'],
   ['ingest-runs', '수집 이력'], ['push', '알림'], ['stats', '이용 현황'],
-  ['audit-logs', '작업 이력'], ['uploads', '이미지 등록'],
+  ['operations', '서버 통신 통계'], ['audit-logs', '작업 이력'], ['uploads', '이미지 등록'],
 ]);
 
 type RequestSample = {
